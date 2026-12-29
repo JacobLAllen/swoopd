@@ -1,0 +1,20 @@
+# Rust
+/target
+
+# Local runtime data (database, uploads, generated secret)
+/data
+.env
+
+# Frontend
+/web/node_modules
+/web/dist
+
+# Tooling
+.smoke
+*.log
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea
+.vscode

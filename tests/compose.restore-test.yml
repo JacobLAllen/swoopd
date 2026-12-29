@@ -1,0 +1,13 @@
+services:
+  restore-test:
+    image: swoopd-backup:latest
+    user: "10001:10001"
+    environment:
+      RESTIC_REPOSITORY: ${RESTIC_REPOSITORY:-}
+      RESTIC_PASSWORD: ${RESTIC_PASSWORD:-}
+    volumes:
+      - swoopd-fresh-test:/data
+
+volumes:
+  swoopd-fresh-test:
+    name: swoopd-fresh-test

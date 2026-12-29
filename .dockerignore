@@ -1,0 +1,22 @@
+# Build outputs
+/target
+/web/node_modules
+/web/dist
+
+# Local data and secrets
+/data
+.env
+.env.*
+*.db
+*.db-shm
+*.db-wal
+
+# Tooling and docs
+.git
+.gitignore
+.smoke
+.freebuff
+*.md
+.dockerignore
+docker-compose.yml
+/tests

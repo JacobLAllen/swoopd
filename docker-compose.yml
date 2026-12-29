@@ -1,0 +1,109 @@
+services:
+  swoopd:
+    build: .
+    image: swoopd:latest
+    container_name: swoopd
+    restart: unless-stopped
+    ports:
+      # Local health checks and local administration only.
+      # Public traffic goes through Caddy on ports 80 and 443.
+      - "127.0.0.1:3000:3000"
+    environment:
+      # Public https:// address used to build links. Leave empty to use the request host.
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      # Trust proxies on this host and the Compose network (Caddy) so rate limits
+      # use the real visitor address from X-Forwarded-For.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.0/8,::1,172.16.0.0/12}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-100}
+      FILES_LENGTH: ${FILES_LENGTH:-8}
+      CLEANUP_INTERVAL_SECS: ${CLEANUP_INTERVAL_SECS:-60}
+      SESSION_DAYS: ${SESSION_DAYS:-30}
+    volumes:
+      - swoopd-data:/data
+    # The server needs no root powers and writes only to /data and /tmp.
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+
+  # Automatic HTTPS for SWOOPD_DOMAIN. Start it with:
+  #   docker compose --profile https up -d --build
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["https"]
+    container_name: swoopd-caddy
+    restart: unless-stopped
+    depends_on:
+      swoopd:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      SWOOPD_DOMAIN: ${SWOOPD_DOMAIN:-}
+    volumes:
+      - ./caddy:/etc/caddy:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    # Caddy writes only its certificates (/data), config (/config), and /tmp.
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        if [ -z "$$SWOOPD_DOMAIN" ]; then
+          echo "error: SWOOPD_DOMAIN is not set. Add it to .env (see .env.production.example)." >&2
+          exit 1
+        fi
+        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+
+  # One-shot off-site backup helper. Run it through scripts/backup.sh.
+  backup:
+    profiles: ["backup"]
+    build:
+      context: ./backup
+    image: swoopd-backup:latest
+    user: "10001:10001"
+    environment:
+      RESTIC_REPOSITORY: ${RESTIC_REPOSITORY:-}
+      RESTIC_PASSWORD: ${RESTIC_PASSWORD:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-}
+      B2_ACCOUNT_ID: ${B2_ACCOUNT_ID:-}
+      B2_ACCOUNT_KEY: ${B2_ACCOUNT_KEY:-}
+      BACKUP_KEEP_DAILY: ${BACKUP_KEEP_DAILY:-7}
+      BACKUP_KEEP_WEEKLY: ${BACKUP_KEEP_WEEKLY:-4}
+      BACKUP_KEEP_MONTHLY: ${BACKUP_KEEP_MONTHLY:-6}
+    volumes:
+      - swoopd-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+
+volumes:
+  # Fixed name so both Docker paths (Compose and plain `docker run`) share one data folder.
+  swoopd-data:
+    name: swoopd-data
+  caddy-data:
+  caddy-config:
