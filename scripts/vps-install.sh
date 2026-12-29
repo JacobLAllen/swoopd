@@ -1086,3 +1086,6 @@ main() {
 }
 
 main "$@"
+
+# Temporary branch protection test: the unclosed if below breaks shell syntax.
+if [ -n "" ]; then
