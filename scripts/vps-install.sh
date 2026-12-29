@@ -1086,3 +1086,5 @@ main() {
 }
 
 main "$@"
+
+# Harmless change for a branch protection test.
