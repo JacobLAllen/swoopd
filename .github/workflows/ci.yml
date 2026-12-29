@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  shell-syntax:
+    name: Shell script syntax
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v5
+      - name: Syntax-check shell scripts
+        run: |
+          set -euo pipefail
+          check_script() { # interpreter, file
+            local shell=$1 file=$2
+            if [[ "$(<"$file")" == *$'\r'* ]]; then
+              echo "ERROR: $file has Windows (CRLF) line endings." >&2
+              exit 1
+            fi
+            "$shell" -n "$file"
+            echo "OK: $file ($shell -n)"
+          }
+          check_script bash scripts/vps-install.sh
+          check_script bash scripts/backup.sh
+          check_script bash install.sh
+          check_script sh backup/backup.sh
+          check_script bash tests/docker-e2e.sh
+
+  rust-tests:
+    name: Rust tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v5
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Run Rust tests
+        run: cargo test --locked
