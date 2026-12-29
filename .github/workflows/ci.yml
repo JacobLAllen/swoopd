@@ -33,6 +33,7 @@ jobs:
           check_script bash install.sh
           check_script sh backup/backup.sh
           check_script bash tests/docker-e2e.sh
+          check_script bash tests/installer-dry-run.sh
 
   rust-tests:
     name: Rust tests
@@ -44,3 +45,33 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: Run Rust tests
         run: cargo test --locked
+
+  web-build:
+    name: Dashboard build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v5
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install dashboard packages
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+      - name: Build the dashboard
+        working-directory: web
+        run: npm run build
+      - name: Check the dashboard output
+        run: test -f web/dist/index.html
+
+  installer-dry-run:
+    name: Installer dry run
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v5
+      - name: Run installer dry-run tests
+        run: bash tests/installer-dry-run.sh
