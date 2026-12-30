@@ -13,53 +13,68 @@ use sqlx::SqlitePool;
 const DEFAULT_TERMS: &str = "Welcome to {instance}. {instance} is a file sharing service run by {operator}. By creating an account or using the service, you agree to these terms.
 
 1. Your account
+
 Give accurate details when you sign up, keep your password safe, and tell the operator right away if you think someone else has access to your account. You are responsible for what is uploaded and shared from your account.
 
 2. Acceptable use
+
 Do not use {instance} to upload or share content that is illegal, that you do not have the right to share, that harms or threatens others, that contains malware, or that violates the rights of others. Do not try to break the service, get around storage or upload limits, or use it to send spam. The operator may remove content and close accounts that break these rules.
 
 3. Your content
+
 You keep all rights to the files you upload. You give the operator only the permission needed to store, process, and deliver them through the service. Files you share with a link can be opened by anyone who has the link, unless the link is deleted, expires, or reaches its view limit.
 
 4. Availability and changes
+
 The service is provided as it is, without a promise that it will always be available or that files will never be lost. Keep your own copy of anything important. The operator may change, limit, or stop the service, and may update these terms. A new version is posted on this page.
 
 5. Ending your account
+
 You can delete your account at any time in Settings. The operator may close an account that breaks these terms or that creates a risk for other people or the service.
 
 6. Liability
+
 To the extent the law allows, {operator} is not liable for lost files, lost profits, or other harm that results from using or being unable to use the service.
 
 7. Contact
+
 {contact_line}";
 
 const DEFAULT_PRIVACY: &str = "This privacy policy explains how {instance}, run by {operator}, handles personal data.
 
-What we store
+1. What we store
+
 - Account details: your username, password hash, role, storage quota, sign-up time, and, if you provide it, your email address and whether you have verified it. Your password itself is never stored.
 - Content: the files, folders, tags, short links, bio page, connected domains, and settings you create.
 - Technical data: session records (device label, IP address, sign-in time and expiry), activity log entries (sign-ins, uploads, security changes, admin actions), and short-lived rate-limit counters in server memory.
 - Email: if email is turned on, your address is used only to verify it and to send password reset links.
 
-How we use it
+2. How we use it
+
 We use this data to run the service, keep your account safe, enforce storage limits, prevent abuse, and answer support requests. We do not sell personal data and we do not show ads.
 
-Cookies
+3. Cookies
+
 The service sets one essential session cookie so you stay signed in. It does not use advertising or tracking cookies.
 
-Who can see your data
+4. Who can see your data
+
 The operator and administrators of this server can see account details and activity needed to run the server. Other visitors can see files and bio pages that you choose to share by link. Password-protected files are available to anyone who has the password.
 
-How long we keep it
+5. How long we keep it
+
 Data stays while your account is open. You can export your data and delete your account in Settings. Deleting your account removes your files, folders, links, bio page, domains, sessions, and email address, and removes your name from activity entries. Backup copies and server logs are kept only as long as the operator's backup and log rotation plan, and are then removed.
 
-Security
+6. Security
+
 Passwords are stored as Argon2 hashes. The operator uses reasonable technical measures to protect the server, but no online service is completely secure.
 
-Your choices
+7. Your choices
+
 You can change or remove your email in Settings, turn on two-factor authentication, export your data, and delete your account. To ask a question or make a request about your data, contact the operator.
 
-Contact
+8. Contact
+
 {contact_line}";
 
 pub(crate) struct LegalSettings {

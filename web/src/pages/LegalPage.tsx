@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, Mail, ShieldCheck } from 'lucide-react';
 import { Logo } from '../components/Logo';
@@ -16,43 +16,65 @@ const TITLES: Record<LegalKind, string> = {
 };
 
 function LegalText({ text }: { text: string }) {
-  const blocks = text
-    .split(/\n{2,}/)
-    .map((block) => block.trim())
-    .filter(Boolean);
-  return (
-    <>
-      {blocks.map((block, index) => {
-        const lines = block
-          .split('\n')
-          .map((line) => line.trim())
-          .filter(Boolean);
-        if (lines.length > 1 && lines.every((line) => line.startsWith('- '))) {
-          return (
-            <ul key={index}>
-              {lines.map((line, item) => (
-                <li key={item}>{line.slice(2)}</li>
-              ))}
-            </ul>
-          );
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  const nodes: ReactNode[] = [];
+  let key = 0;
+  let index = 0;
+
+  while (index < lines.length) {
+    const line = lines[index].trim();
+    if (!line) {
+      index += 1;
+      continue;
+    }
+    if (/^\d+\.\s+/.test(line)) {
+      nodes.push(<h2 key={key++}>{line}</h2>);
+      index += 1;
+      continue;
+    }
+    if (line.startsWith('- ')) {
+      const items: string[] = [];
+      while (index < lines.length) {
+        const item = lines[index].trim();
+        if (!item) {
+          index += 1;
+          continue;
         }
-        const heading = lines.length === 1 && /^\d+\.\s/.test(lines[0]);
-        if (heading) {
-          return <h2 key={index}>{lines[0]}</h2>;
-        }
-        return (
-          <p key={index}>
-            {lines.map((line, item) => (
-              <Fragment key={item}>
-                {item > 0 && <br />}
-                {line}
-              </Fragment>
+        if (!item.startsWith('- ')) break;
+        if (item.length > 2) items.push(item.slice(2).trim());
+        index += 1;
+      }
+      if (items.length > 0) {
+        nodes.push(
+          <ul key={key++}>
+            {items.map((item, itemIndex) => (
+              <li key={itemIndex}>{item}</li>
             ))}
-          </p>
+          </ul>,
         );
-      })}
-    </>
-  );
+      }
+      continue;
+    }
+    const paragraph: string[] = [];
+    while (index < lines.length) {
+      const next = lines[index].trim();
+      if (!next || /^\d+\.\s+/.test(next) || next.startsWith('- ')) break;
+      paragraph.push(next);
+      index += 1;
+    }
+    nodes.push(
+      <p key={key++}>
+        {paragraph.map((entry, entryIndex) => (
+          <Fragment key={entryIndex}>
+            {entryIndex > 0 && <br />}
+            {entry}
+          </Fragment>
+        ))}
+      </p>,
+    );
+  }
+
+  return <>{nodes}</>;
 }
 
 /** Public Terms, Privacy, and Contact pages, filled from the server settings. */
