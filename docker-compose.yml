@@ -18,6 +18,14 @@ services:
       FILES_LENGTH: ${FILES_LENGTH:-8}
       CLEANUP_INTERVAL_SECS: ${CLEANUP_INTERVAL_SECS:-60}
       SESSION_DAYS: ${SESSION_DAYS:-30}
+      # Optional outbound email for verification and password resets. Set all of
+      # SMTP_URL, SMTP_USERNAME, SMTP_PASSWORD, and MAIL_FROM to turn it on.
+      SMTP_URL: ${SMTP_URL:-}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      # DNS servers used to check custom bio domain TXT records.
+      DNS_RESOLVER: ${DNS_RESOLVER:-1.1.1.1:53,8.8.8.8:53}
     volumes:
       - swoopd-data:/data
     # The server needs no root powers and writes only to /data and /tmp.

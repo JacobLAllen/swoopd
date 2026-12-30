@@ -17,7 +17,8 @@ use crate::routes::security::{
 use crate::state::AppState;
 use crate::totp;
 use crate::util::{
-    hash_token, new_api_token, new_entity_id, now_iso, validate_password_for, validate_username,
+    hash_token, new_api_token, new_entity_id, normalize_email, now_iso, validate_password_for,
+    validate_username,
 };
 use axum::extract::{ConnectInfo, State};
 use axum::http::HeaderMap;
@@ -33,6 +34,8 @@ pub struct SetupBody {
     pub password: String,
     pub instance_name: Option<String>,
     pub registration_enabled: Option<bool>,
+    #[serde(default)]
+    pub contact_email: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -41,11 +44,27 @@ pub struct LoginBody {
     pub password: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct RegisterBody {
     pub username: String,
     pub password: String,
     pub invite: Option<String>,
+    pub email: Option<String>,
+    /// Must be true: the person creating the account accepts the Terms and
+    /// Privacy Policy shown on the legal pages.
+    pub accept_terms: bool,
+}
+
+#[derive(Deserialize)]
+pub struct ForgotBody {
+    pub email: String,
+}
+
+#[derive(Deserialize)]
+pub struct ResetBody {
+    pub token: String,
+    pub password: String,
 }
 
 #[derive(Deserialize)]
@@ -78,6 +97,7 @@ pub async fn setup_status(State(state): State<AppState>) -> AppResult<Json<Setup
         instance_name: instance_name(&state.db).await?,
         registration_enabled: registration,
         invite_registration_enabled: invite_registration,
+        email_enabled: state.config.mail.is_some(),
         max_upload_bytes: state.config.max_upload_bytes,
         max_upload_mb: state.config.max_upload_mb,
         version: env!("CARGO_PKG_VERSION").to_string(),
@@ -102,6 +122,13 @@ pub async fn setup(
     if instance.chars().count() > 60 {
         return Err(AppError::bad_request("Instance name must be 60 characters or fewer."));
     }
+    let contact_email = body
+        .contact_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(normalize_email)
+        .transpose()?;
 
     let password_hash = hash_password(body.password).await?;
     let user_id = new_entity_id("u");
@@ -136,6 +163,9 @@ pub async fn setup(
         },
     )
     .await?;
+    if let Some(email) = contact_email {
+        set_setting(&state.db, "contact_email", &email).await?;
+    }
 
     let user = fetch_user(&state, &user_id)
         .await?
@@ -349,8 +379,20 @@ pub async fn register(
     // Every registration request counts while sign-up is reachable; success
     // does not clear the count.
     let ip = state.check_limit(&state.register_limiter, &headers, peer)?;
+    if !body.accept_terms {
+        return Err(AppError::bad_request(
+            "You must agree to the Terms of Service and Privacy Policy to create an account.",
+        ));
+    }
     let username = validate_username(&body.username)?;
     validate_password_for(&body.password, &username)?;
+    let email = body
+        .email
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(normalize_email)
+        .transpose()?;
 
     let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM users WHERE username = ? COLLATE NOCASE")
         .bind(&username)
@@ -358,6 +400,18 @@ pub async fn register(
         .await?;
     if exists.is_some() {
         return Err(AppError::conflict("That username is already taken."));
+    }
+    if let Some(email) = email.as_deref() {
+        let taken: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM users WHERE email = ? COLLATE NOCASE")
+                .bind(email)
+                .fetch_optional(&state.db)
+                .await?;
+        if taken.is_some() {
+            return Err(AppError::conflict(
+                "That email is already used by another account.",
+            ));
+        }
     }
 
     let user_id = new_entity_id("u");
@@ -375,8 +429,9 @@ pub async fn register(
         }
     }
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, role, quota_bytes, api_token, created_at) \
-         VALUES (?, ?, ?, 'user', ?, ?, ?)",
+        "INSERT INTO users (id, username, password_hash, role, quota_bytes, api_token, created_at, \
+         email, email_verified, terms_accepted_at) \
+         VALUES (?, ?, ?, 'user', ?, ?, ?, ?, 0, ?)",
     )
     .bind(&user_id)
     .bind(&username)
@@ -384,11 +439,13 @@ pub async fn register(
     .bind(quota)
     .bind(&api_token)
     .bind(&created_at)
+    .bind(&email)
+    .bind(&created_at)
     .execute(&mut *tx)
     .await
     .map_err(|error| match &error {
         sqlx::Error::Database(db) if db.is_unique_violation() => {
-            AppError::conflict("That username is already taken.")
+            AppError::conflict("That username or email is already taken.")
         }
         _ => AppError::from(error),
     })?;
@@ -397,6 +454,17 @@ pub async fn register(
     let user = fetch_user(&state, &user_id)
         .await?
         .ok_or_else(|| AppError::Internal("new user was not found".into()))?;
+    if state.config.mail.is_some() {
+        if let Some(email) = user.email.as_deref() {
+            // Best effort: a mail problem must not undo a created account.
+            if let Err(error) =
+                crate::routes::account::start_email_verification(&state, &user.id, &user.username, email)
+                    .await
+            {
+                tracing::warn!(?error, "could not start email verification");
+            }
+        }
+    }
     events::record(
         &state.db,
         Some((&user.id, &user.username)),
@@ -421,6 +489,136 @@ pub async fn register(
     }))
     .into_response();
     set_session_cookie(&mut response, &session, &headers, &state);
+    Ok(response)
+}
+
+/// Request a password reset link. Always answers the same way when email is
+/// on, so the response does not show which addresses have accounts.
+pub async fn forgot_password(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    ApiJson(body): ApiJson<ForgotBody>,
+) -> AppResult<Json<serde_json::Value>> {
+    if state.config.mail.is_none() {
+        return Err(AppError::bad_request(
+            "Email is not set up on this server. Ask an admin to reset your password.",
+        ));
+    }
+    state.check_limit(&state.email_limiter, &headers, peer)?;
+    let email = normalize_email(&body.email)?;
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT id, username FROM users WHERE email = ? COLLATE NOCASE AND COALESCE(email_verified, 0) = 1",
+    )
+    .bind(&email)
+    .fetch_optional(&state.db)
+    .await?;
+    if let Some((user_id, username)) = row {
+        match crate::routes::account::issue_token(
+            &state,
+            &user_id,
+            "reset_password",
+            &email,
+            1,
+        )
+        .await
+        {
+            Ok(token) => {
+                crate::routes::account::send_reset_email(&state, &email, &username, &token).await;
+            }
+            Err(error) => {
+                tracing::warn!(?error, "could not create a password reset token");
+            }
+        }
+    }
+    Ok(Json(serde_json::json!({ "success": true })))
+}
+
+/// Set a new password with a one-time email link, then sign the account in.
+pub async fn reset_password(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    ApiJson(body): ApiJson<ResetBody>,
+) -> AppResult<Response> {
+    let ip = state.check_limit(&state.token_limiter, &headers, peer)?;
+    let invalid = || AppError::bad_request("This reset link is invalid or has expired. Ask for a new one.");
+    let token = body.token.trim();
+    if token.is_empty() || token.len() > 200 {
+        return Err(invalid());
+    }
+    let token_hash = hash_token(token);
+    let row: Option<(String, String, Option<String>, String)> = sqlx::query_as(
+        "SELECT user_id, kind, email, expires_at FROM auth_tokens WHERE token_hash = ?",
+    )
+    .bind(&token_hash)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some((user_id, kind, stored_email, expires_at)) = row else {
+        return Err(invalid());
+    };
+    if kind != "reset_password" || expires_at <= now_iso() {
+        return Err(invalid());
+    }
+    let Some(stored_email) = stored_email else {
+        return Err(invalid());
+    };
+    // The link only works for the verified address it was sent to.
+    let username: Option<String> = sqlx::query_scalar(
+        "SELECT username FROM users WHERE id = ? AND email = ? COLLATE NOCASE AND COALESCE(email_verified, 0) = 1",
+    )
+    .bind(&user_id)
+    .bind(&stored_email)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some(username) = username else {
+        return Err(invalid());
+    };
+    validate_password_for(&body.password, &username)?;
+    let password_hash = hash_password(body.password.clone()).await?;
+    let api_token = new_api_token();
+
+    let mut tx = state.db.begin().await?;
+    let consumed = sqlx::query(
+        "DELETE FROM auth_tokens WHERE token_hash = ? AND kind = 'reset_password' AND expires_at > ?",
+    )
+    .bind(&token_hash)
+    .bind(now_iso())
+    .execute(&mut *tx)
+    .await?;
+    if consumed.rows_affected() == 0 {
+        return Err(invalid());
+    }
+    sqlx::query("UPDATE users SET password_hash = ?, api_token = ? WHERE id = ?")
+        .bind(&password_hash)
+        .bind(&api_token)
+        .bind(&user_id)
+        .execute(&mut *tx)
+        .await?;
+    // A reset must end every existing session and invalidate other links.
+    sqlx::query("DELETE FROM sessions WHERE user_id = ?")
+        .bind(&user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM auth_tokens WHERE user_id = ?")
+        .bind(&user_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    state.token_limiter.clear(ip);
+
+    events::record(
+        &state.db,
+        Some((&user_id, &username)),
+        "security",
+        "Reset the password with an email link.",
+    )
+    .await;
+    // Do not sign in here: accounts with two-factor login still need their
+    // code, so the user signs in again with the new password.
+    let secure = is_https(&headers, &state.config);
+    let mut response = Json(serde_json::json!({ "success": true })).into_response();
+    append_cookie(&mut response, &clear_cookie_header(SESSION_COOKIE, secure));
     Ok(response)
 }
 
@@ -500,6 +698,8 @@ pub async fn update_me(
             .bind(&user.id)
             .execute(&state.db)
             .await?;
+        // Pending email links stop working after a password change.
+        crate::routes::account::clear_auth_tokens(&state.db, &user.id).await?;
         // Sign out every other browser; the session that made this change stays in.
         let removed = if let Some(current) =
             get_cookie(&headers, SESSION_COOKIE).map(|token| hash_token(&token))

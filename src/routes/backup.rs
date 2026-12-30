@@ -18,7 +18,7 @@ use tokio::io::{AsyncRead, AsyncWriteExt, ReadBuf};
 use tokio_util::io::ReaderStream;
 
 /// Largest backup archive the server accepts or produces (2 GiB).
-const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub(crate) const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Most entries one archive may contain.
 const MAX_ENTRIES: u64 = 200_000;
 const BLOCK: usize = 512;
@@ -78,12 +78,12 @@ fn tar_header(name: &str, size: u64) -> Result<[u8; BLOCK], String> {
     Ok(header)
 }
 
-struct TarWriter {
+pub(crate) struct TarWriter {
     file: File,
 }
 
 impl TarWriter {
-    fn new(path: &Path) -> Result<Self, String> {
+    pub(crate) fn new(path: &Path) -> Result<Self, String> {
         let file = File::create(path).map_err(|error| format!("cannot create archive: {error}"))?;
         Ok(Self { file })
     }
@@ -98,14 +98,14 @@ impl TarWriter {
         Ok(())
     }
 
-    fn add_bytes(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
+    pub(crate) fn add_bytes(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
         let header = tar_header(name, data.len() as u64)?;
         self.file.write_all(&header).map_err(|e| e.to_string())?;
         self.file.write_all(data).map_err(|e| e.to_string())?;
         self.pad(data.len() as u64)
     }
 
-    fn add_file(&mut self, name: &str, path: &Path) -> Result<(), String> {
+    pub(crate) fn add_file(&mut self, name: &str, path: &Path) -> Result<(), String> {
         let mut source = File::open(path)
             .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
         let size = source
@@ -138,7 +138,7 @@ impl TarWriter {
         self.pad(size)
     }
 
-    fn finish(mut self) -> Result<(), String> {
+    pub(crate) fn finish(mut self) -> Result<(), String> {
         self.file
             .write_all(&[0u8; BLOCK * 2])
             .map_err(|e| e.to_string())?;
@@ -147,7 +147,7 @@ impl TarWriter {
     }
 }
 
-fn add_tree(writer: &mut TarWriter, root: &Path, prefix: &str) -> Result<(), String> {
+pub(crate) fn add_tree(writer: &mut TarWriter, root: &Path, prefix: &str) -> Result<(), String> {
     if !root.is_dir() {
         return Ok(());
     }
@@ -425,9 +425,9 @@ const TOO_LARGE: &str = "This data folder is larger than 2 GB, so it cannot be e
 
 /// Streams the finished archive file and deletes it when the response ends,
 /// fails, or the client disconnects.
-struct CleanupReader {
-    file: Option<tokio::fs::File>,
-    path: Option<PathBuf>,
+pub(crate) struct CleanupReader {
+    pub(crate) file: Option<tokio::fs::File>,
+    pub(crate) path: Option<PathBuf>,
 }
 
 impl CleanupReader {
@@ -477,8 +477,9 @@ async fn merge_database(state: &AppState, imported: &Path) -> AppResult<()> {
         .map_err(|_| AppError::bad_request("The database in this backup cannot be read."))?;
 
     // Sessions are cleared and never restored, so a restore always signs everyone out.
-    let statements: [&str; 23] = [
+    let statements: [&str; 24] = [
         "BEGIN IMMEDIATE",
+        "DELETE FROM auth_tokens",
         "DELETE FROM file_tags",
         "DELETE FROM tags",
         "DELETE FROM urls",
@@ -541,9 +542,25 @@ async fn merge_database(state: &AppState, imported: &Path) -> AppResult<()> {
              totp_recovery = (SELECT i.totp_recovery FROM imported.users i WHERE i.id = users.id)",
             "INSERT OR IGNORE INTO invites (id, code, created_by, max_uses, uses, expires_at, created_at) \
              SELECT id, code, created_by, max_uses, uses, expires_at, created_at FROM imported.invites",
+            "UPDATE users SET \
+             email = (SELECT i.email FROM imported.users i WHERE i.id = users.id), \
+             email_verified = COALESCE((SELECT i.email_verified FROM imported.users i WHERE i.id = users.id), 0), \
+             terms_accepted_at = (SELECT i.terms_accepted_at FROM imported.users i WHERE i.id = users.id)",
+            "UPDATE bio_domains SET \
+             verification_token = (SELECT i.verification_token FROM imported.bio_domains i WHERE i.id = bio_domains.id), \
+             verified_at = (SELECT i.verified_at FROM imported.bio_domains i WHERE i.id = bio_domains.id)",
         ] {
             let _ = sqlx::query(optional).execute(&mut *conn).await;
         }
+        // Email tokens are never restored: a restore must not leave working
+        // password-reset links in an old backup. Domains from backups without
+        // verification fields get a fresh token and can be verified again.
+        let _ = sqlx::query(
+            "UPDATE bio_domains SET verification_token = lower(hex(randomblob(16))) \
+             WHERE verification_token IS NULL",
+        )
+        .execute(&mut *conn)
+        .await;
         if sqlx::query("COMMIT").execute(&mut *conn).await.is_err() {
             failure = true;
         }

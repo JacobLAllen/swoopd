@@ -5,18 +5,27 @@ import { AuthShell } from './AuthShell';
 import { Spinner } from '../components/Bits';
 import { ApiError, register } from '../api';
 import { useAuth, useTitle } from '../lib/auth';
-import { validatePassword, validateUsername } from '../lib/validate';
+import { validateEmail, validatePassword, validateUsername } from '../lib/validate';
 
 export function RegisterPage() {
   useTitle('Create account');
   const { setup, signIn } = useAuth();
   const navigate = useNavigate();
   const [username, setUsername] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [invite, setInvite] = useState('');
+  const [accepted, setAccepted] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
-  const [touched, setTouched] = useState({ username: false, password: false, confirm: false, invite: false });
+  const [touched, setTouched] = useState({
+    username: false,
+    email: false,
+    password: false,
+    confirm: false,
+    invite: false,
+    terms: false,
+  });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -25,19 +34,29 @@ export function RegisterPage() {
   const passwordError = validatePassword(password);
   const confirmError = confirm && confirm !== password ? 'The passwords do not match.' : confirm ? null : 'Repeat your password.';
   const inviteError = inviteOnly && !invite.trim() ? 'Enter your invite code.' : null;
+  const emailError = validateEmail(email);
+  const termsError = accepted ? null : 'You must accept the Terms of Service and Privacy Policy.';
   const usernameOk = usernameError === null;
   const passwordOk = passwordError === null;
   const confirmOk = confirm.length > 0 && confirm === password;
   const inviteOk = inviteError === null;
+  const emailOk = emailError === null;
+  const termsOk = termsError === null;
 
   const onSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    setTouched({ username: true, password: true, confirm: true, invite: true });
-    if (busy || !usernameOk || !passwordOk || !confirmOk || !inviteOk) return;
+    setTouched({ username: true, email: true, password: true, confirm: true, invite: true, terms: true });
+    if (busy || !usernameOk || !emailOk || !passwordOk || !confirmOk || !inviteOk || !termsOk) return;
     setBusy(true);
     setError(null);
     try {
-      const result = await register(username.trim(), password, inviteOnly ? invite.trim() : undefined);
+      const result = await register(
+        username.trim(),
+        password,
+        inviteOnly ? invite.trim() : undefined,
+        email.trim() || undefined,
+        accepted,
+      );
       signIn(result.user);
       navigate('/dashboard', { replace: true });
     } catch (caught) {
@@ -111,6 +130,35 @@ export function RegisterPage() {
           )}
         </div>
         <div className="field">
+          <label htmlFor="register-email">
+            Email <span className="optional">(optional)</span>
+          </label>
+          <input
+            id="register-email"
+            name="email"
+            className="input"
+            type="email"
+            autoComplete="email"
+            autoCapitalize="none"
+            spellCheck={false}
+            placeholder="you@example.com"
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+            onBlur={() => setTouched((value) => ({ ...value, email: true }))}
+            aria-invalid={touched.email && emailError ? true : undefined}
+            aria-describedby={touched.email && emailError ? 'register-email-error' : 'register-email-hint'}
+          />
+          {touched.email && emailError ? (
+            <p className="field-error" id="register-email-error">
+              {emailError}
+            </p>
+          ) : (
+            <p className="hint" id="register-email-hint">
+              Used for password resets. You can add or change it later in Settings.
+            </p>
+          )}
+        </div>
+        <div className="field">
           <label htmlFor="register-password">Password</label>
           <div className="input-wrap">
             <input
@@ -164,6 +212,38 @@ export function RegisterPage() {
           {touched.confirm && confirmError && (
             <p className="field-error" id="register-confirm-error">
               {confirmError}
+            </p>
+          )}
+        </div>
+        <div className="field">
+          <label className="check auth-check">
+            <input
+              type="checkbox"
+              checked={accepted}
+              onChange={(event) => {
+                setAccepted(event.target.checked);
+                setTouched((value) => ({ ...value, terms: true }));
+              }}
+              onBlur={() => setTouched((value) => ({ ...value, terms: true }))}
+              aria-invalid={touched.terms && termsError ? true : undefined}
+              aria-describedby={touched.terms && termsError ? 'register-terms-error' : undefined}
+              required
+            />
+            <span>
+              I agree to the{' '}
+              <Link to="/terms" target="_blank" rel="noreferrer">
+                Terms of Service
+              </Link>{' '}
+              and{' '}
+              <Link to="/privacy" target="_blank" rel="noreferrer">
+                Privacy Policy
+              </Link>
+              .
+            </span>
+          </label>
+          {touched.terms && termsError && (
+            <p className="field-error" id="register-terms-error">
+              {termsError}
             </p>
           )}
         </div>

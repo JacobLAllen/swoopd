@@ -55,6 +55,12 @@ BACKUP_PASS_GENERATED=0
 AWS_KEY_ID=""
 AWS_SECRET=""
 AWS_REGION=""
+CONTACT_EMAIL=""
+DO_EMAIL=0
+SMTP_URL=""
+SMTP_USERNAME=""
+SMTP_PASSWORD=""
+MAIL_FROM=""
 
 if [ -t 1 ]; then
   C_STEP=$'\033[1;36m'
@@ -310,6 +316,25 @@ valid_region() {
   [[ "$1" =~ ^[A-Za-z0-9-]+$ ]]
 }
 
+valid_env_text_optional() {
+  [ -z "$1" ] || valid_env_text "$1"
+}
+
+valid_email_optional() {
+  [ -z "$1" ] && return 0
+  [ "${#1}" -le 254 ] && valid_env_text "$1" &&
+    [[ "$1" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]
+}
+
+valid_email_required() {
+  [ -n "$1" ] && valid_email_optional "$1"
+}
+
+valid_smtp_url() {
+  [ "${#1}" -le 300 ] && valid_env_text "$1" &&
+    [[ "$1" =~ ^smtps?://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$ ]]
+}
+
 # Print the reason and return 1 when the admin password breaks the server rules.
 admin_password_problem() { # password, username
   local password=$1 username=$2 lowered first i all_same=1 password_lower username_lower
@@ -439,6 +464,9 @@ ask_admin_details() {
   else
     REGISTRATION="false"
   fi
+  ask_valid CONTACT_EMAIL 0 \
+    "Contact email shown on the legal and contact pages" "" trim valid_email_required \
+    "Enter a valid email address for visitors to reach you."
 }
 
 ask_backup_password() {
@@ -493,6 +521,27 @@ ask_backup_settings() {
   say ""
 }
 
+ask_email_settings() {
+  DO_EMAIL=1
+  say ""
+  say "Outbound email sends verification links and password reset links. Use an SMTP relay or mailbox provider account."
+  say "You can change these values later in the .env file."
+  ask_valid SMTP_URL 0 \
+    "SMTP server address (for example smtps://smtp.example.com:465 or smtp://smtp.example.com:587)" \
+    "" trim valid_smtp_url \
+    "Enter an smtp:// or smtps:// address with no credentials, path, or spaces."
+  ask_valid SMTP_USERNAME 0 "SMTP username (leave empty if the server needs no login)" "" trim valid_env_text_optional \
+    "Do not use single quotes or backslashes."
+  if [ -n "$SMTP_USERNAME" ]; then
+    ask_valid SMTP_PASSWORD 1 "SMTP password (input is hidden)" "" trim valid_env_text \
+      "Enter the SMTP password. It cannot be empty or contain single quotes or backslashes."
+  fi
+  ask_valid MAIL_FROM 0 \
+    "From email address for outgoing mail" "swoopd@$DOMAIN" trim valid_email_required \
+    "Enter a valid email address, like swoopd@$DOMAIN."
+  say ""
+}
+
 ask_fresh_settings() {
   step "Questions"
   say "Answer a few questions. Press Enter to accept the default shown in brackets."
@@ -502,6 +551,9 @@ ask_fresh_settings() {
   ask_valid INSTANCE_NAME 0 "Instance name shown in the dashboard" "Swoopd" trim valid_instance_name \
     "Use a name between 1 and 60 characters."
   ask_admin_details
+  if ask_yes_no "Set up outbound email (SMTP) for password resets and verification now?" n; then
+    ask_email_settings
+  fi
   if ask_yes_no "Set up nightly off-site backups now?" n; then
     ask_backup_settings
   fi
@@ -589,6 +641,14 @@ print_plan() {
       say "  Open sign-up:    on"
     else
       say "  Open sign-up:    off"
+    fi
+    if [ -n "$CONTACT_EMAIL" ]; then
+      say "  Contact email:   $CONTACT_EMAIL"
+    fi
+    if [ "$DO_EMAIL" = 1 ]; then
+      say "  Outbound email:  yes (SMTP)"
+    else
+      say "  Outbound email:  no"
     fi
     if [ "$DO_BACKUPS" = 1 ]; then
       say "  Nightly backups: yes"
@@ -759,6 +819,12 @@ write_env() {
     set_env "$env_file" AWS_SECRET_ACCESS_KEY "'$AWS_SECRET'"
     set_env "$env_file" AWS_DEFAULT_REGION "'$AWS_REGION'"
   fi
+  if [ "$DO_EMAIL" = 1 ]; then
+    set_env "$env_file" SMTP_URL "'$SMTP_URL'"
+    set_env "$env_file" SMTP_USERNAME "'$SMTP_USERNAME'"
+    set_env "$env_file" SMTP_PASSWORD "'$SMTP_PASSWORD'"
+    set_env "$env_file" MAIL_FROM "'$MAIL_FROM'"
+  fi
   chmod 600 "$env_file"
   dry_note "Wrote preview $env_file" && return 0
   say "Wrote $env_file. Only the owner can read it."
@@ -810,13 +876,17 @@ check_caddy_running() {
 }
 
 create_admin_account() {
-  local attempt=1 code message payload="$TMP_DIR/setup.json" out="$TMP_DIR/setup.out"
+  local attempt=1 code message contact_json="" payload="$TMP_DIR/setup.json" out="$TMP_DIR/setup.out"
   while true; do
+    contact_json=""
+    if [ -n "$CONTACT_EMAIL" ]; then
+      contact_json=",\"contact_email\":\"$(json_escape "$CONTACT_EMAIL")\""
+    fi
     (
       umask 077
-      printf '{"username":"%s","password":"%s","instance_name":"%s","registration_enabled":%s}\n' \
+      printf '{"username":"%s","password":"%s","instance_name":"%s","registration_enabled":%s%s}\n' \
         "$(json_escape "$ADMIN_USER")" "$(json_escape "$ADMIN_PASS")" \
-        "$(json_escape "$INSTANCE_NAME")" "$REGISTRATION" > "$payload"
+        "$(json_escape "$INSTANCE_NAME")" "$REGISTRATION" "$contact_json" > "$payload"
     )
     code=$(curl -sS --max-time 60 -o "$out" -w '%{http_code}' \
       -X POST "http://127.0.0.1:$SERVICE_PORT/api/setup" \
@@ -906,6 +976,23 @@ backup_configured() { # env file
   return 0
 }
 
+backup_before_update() {
+  # Save a fresh off-site snapshot before an existing install is changed.
+  if [ "$EXISTING" = 0 ] || ! backup_configured "$TARGET_DIR/.env"; then
+    return 0
+  fi
+  step "Backing up data before the update"
+  if [ "$DRY_RUN" = 1 ]; then
+    dry_note "cd $TARGET_DIR && ./scripts/backup.sh" && return 0
+  fi
+  if ( cd "$TARGET_DIR" && ./scripts/backup.sh ) >"$TMP_DIR/pre-update-backup.log" 2>&1; then
+    say "Pre-update backup saved."
+  else
+    tail -n 20 "$TMP_DIR/pre-update-backup.log" >&2 || true
+    die "The pre-update backup failed. Nothing was changed. Fix backups, then run the installer again."
+  fi
+}
+
 rebuild_backup_helper() {
   # On updates, rebuild the helper image so it matches backup/backup.sh.
   if ! backup_configured "$TARGET_DIR/.env"; then
@@ -987,6 +1074,7 @@ setup_backups() {
 }
 
 finish() {
+  local smtp_enabled=0 smtp_value=""
   if [ "$DRY_RUN" = 1 ]; then
     say ""
     say "Dry run complete. Nothing on this server was changed."
@@ -1027,7 +1115,25 @@ finish() {
     say "  1. Sign in at https://$DOMAIN/login."
     say "  2. Review security settings in Settings."
   fi
-  say "  Swoopd sends no email. Admins reset passwords in Users."
+  if [ "$EXISTING" = 0 ]; then
+    if [ "$DO_EMAIL" = 1 ]; then
+      smtp_enabled=1
+    fi
+  else
+    smtp_value=$(env_get "$TARGET_DIR/.env" SMTP_URL)
+    if [ -n "$smtp_value" ]; then
+      case "$smtp_value" in
+        replace-with*) ;;
+        *) smtp_enabled=1 ;;
+      esac
+    fi
+  fi
+  if [ "$smtp_enabled" = 1 ]; then
+    say "Email is on: password reset and verification links are sent by SMTP."
+  else
+    say "Email is off. Users cannot reset passwords by email; admins reset passwords in Users."
+    say "To turn on email, set SMTP_URL, SMTP_USERNAME, SMTP_PASSWORD, and MAIL_FROM in $TARGET_DIR/.env, then restart Swoopd."
+  fi
   say ""
   say "Useful commands:"
   say "  cd $TARGET_DIR"
@@ -1064,6 +1170,7 @@ main() {
     exit 0
   fi
 
+  backup_before_update
   prepare_stage_dir
   install_base_tools
   if [ "$DRY_RUN" = 0 ] && [ "$EXISTING" = 0 ]; then

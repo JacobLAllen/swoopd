@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   Link2,
   LogOut,
+  Mail,
   Menu,
   ServerCog,
   Settings,
@@ -17,10 +18,12 @@ import {
   X,
 } from 'lucide-react';
 import { Logo } from '../../components/Logo';
+import { Spinner } from '../../components/Bits';
 import { ThemeSwitch } from '../../components/ThemeSwitch';
 import { HeroCanvas } from '../../three/scenes';
 import { UploadDialog } from './UploadDialog';
 import { DashboardContext, type DashboardContextValue } from './DashboardContext';
+import { ApiError, resendVerification } from '../../api';
 import { useAuth } from '../../lib/auth';
 
 const NAV_ICONS = {
@@ -50,6 +53,9 @@ export function DashboardLayout() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [upload, setUpload] = useState<{ folderId?: string } | null>(null);
   const [dataVersion, setDataVersion] = useState(0);
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [verifySent, setVerifySent] = useState(false);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
 
   const instanceName = setup?.instanceName && setup.instanceName !== 'Swoopd' ? setup.instanceName : 'Swoopd';
 
@@ -95,6 +101,20 @@ export function DashboardLayout() {
   const handleSignOut = async () => {
     await signOut();
     navigate('/', { replace: true });
+  };
+
+  const resendEmail = async () => {
+    if (verifyBusy) return;
+    setVerifyBusy(true);
+    setVerifyError(null);
+    try {
+      await resendVerification();
+      setVerifySent(true);
+    } catch (caught) {
+      setVerifyError(caught instanceof ApiError ? caught.message : 'Could not send the email. Try again.');
+    } finally {
+      setVerifyBusy(false);
+    }
   };
 
   if (!user) return null;
@@ -191,6 +211,31 @@ export function DashboardLayout() {
         </header>
         <main className="dash-main" id="dash-main" tabIndex={-1}>
           <div className="dash-inner">
+            {user.email && !user.emailVerified && setup?.emailEnabled && (
+              <div className="verify-banner" role="status">
+                <Mail size={17} aria-hidden="true" />
+                <div className="verify-banner-text">
+                  <p>
+                    Verify <strong>{user.email}</strong> so you can reset your password if you forget it.
+                    {verifySent && ' A new link is on its way.'}
+                  </p>
+                  {verifyError && <p className="verify-banner-error">{verifyError}</p>}
+                </div>
+                <div className="verify-banner-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => void resendEmail()}
+                    disabled={verifyBusy}
+                  >
+                    {verifyBusy ? <Spinner size={14} /> : verifySent ? 'Send again' : 'Resend email'}
+                  </button>
+                  <NavLink to="/dashboard/settings" className="btn btn-sm btn-ghost">
+                    Settings
+                  </NavLink>
+                </div>
+              </div>
+            )}
             <DashboardContext.Provider value={context}>
               <Outlet />
             </DashboardContext.Provider>

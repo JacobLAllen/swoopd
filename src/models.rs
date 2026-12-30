@@ -12,7 +12,8 @@ pub const FILE_COLS: &str = "f.id, f.folder_id, \
 
 /// Shared SELECT list for users. Callers alias `users` as `u`.
 pub const USER_COLS: &str = "u.id, u.username, u.role, u.quota_bytes, u.created_at, \
-    COALESCE(u.totp_enabled, 0) AS two_factor_enabled, \
+    COALESCE(u.totp_enabled, 0) AS two_factor_enabled, u.email, \
+    COALESCE(u.email_verified, 0) AS email_verified, \
     (SELECT COALESCE(SUM(f.size), 0) FROM files f WHERE f.user_id = u.id) AS used_bytes, \
     (SELECT COUNT(*) FROM files f WHERE f.user_id = u.id) AS file_count";
 
@@ -30,6 +31,8 @@ pub struct UserDto {
     pub quota_bytes: Option<i64>,
     pub created_at: String,
     pub two_factor_enabled: bool,
+    pub email: Option<String>,
+    pub email_verified: bool,
     pub used_bytes: i64,
     pub file_count: i64,
 }
@@ -143,6 +146,7 @@ pub struct SetupStatus {
     /// True when at least one invite code can still be used, even if open
     /// registration is off. Lets the sign-in page show the invite link.
     pub invite_registration_enabled: bool,
+    pub email_enabled: bool,
     pub max_upload_bytes: u64,
     pub max_upload_mb: u64,
     pub version: String,
@@ -155,6 +159,12 @@ pub struct ServerSettings {
     pub registration_enabled: bool,
     pub default_quota_bytes: Option<i64>,
     pub require_admin_2fa: bool,
+    pub email_enabled: bool,
+    pub operator_name: String,
+    pub contact_email: Option<String>,
+    pub terms_text: String,
+    pub privacy_text: String,
+    pub legal_updated_at: Option<String>,
     pub max_upload_bytes: u64,
     pub max_upload_mb: u64,
     pub version: String,

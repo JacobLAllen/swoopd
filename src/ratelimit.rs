@@ -11,6 +11,10 @@ pub const PASSWORD_ATTEMPTS: usize = 5;
 pub const SETUP_ATTEMPTS: usize = 10;
 pub const UNLOCK_ATTEMPTS: usize = 10;
 pub const UPLOAD_ATTEMPTS: usize = 60;
+/// Email-sending actions (password reset requests, verification resends).
+pub const EMAIL_ATTEMPTS: usize = 3;
+/// Attempts to use a reset or verification token, or check a domain record.
+pub const TOKEN_ATTEMPTS: usize = 10;
 /// Broad request ceiling per IP address, so no single client can flood the API.
 pub const GLOBAL_ATTEMPTS: usize = 600;
 /// Failed sign-ins allowed per account name, across all addresses. Slows a
@@ -22,6 +26,8 @@ pub const USER_UPLOAD_ATTEMPTS: usize = 60;
 /// Length of the rate limit window.
 pub const ATTEMPT_WINDOW: Duration = Duration::from_secs(60);
 pub const ACCOUNT_LOGIN_WINDOW: Duration = Duration::from_secs(15 * 60);
+/// Longer window for email and token actions (15 minutes).
+pub const EMAIL_WINDOW: Duration = Duration::from_secs(900);
 pub const USER_UPLOAD_WINDOW: Duration = Duration::from_secs(5 * 60);
 
 /// Maximum number of addresses tracked per limiter. Stale entries are dropped

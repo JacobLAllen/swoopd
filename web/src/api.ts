@@ -7,6 +7,8 @@ export interface User {
   quotaBytes: number | null;
   createdAt: string;
   twoFactorEnabled: boolean;
+  email: string | null;
+  emailVerified: boolean;
   usedBytes: number;
   fileCount: number;
 }
@@ -17,6 +19,8 @@ export interface SetupStatus {
   registrationEnabled: boolean;
   /** True when an invite code can be used, even if open sign-up is off. */
   inviteRegistrationEnabled: boolean;
+  /** True when SMTP is configured, so password resets and verification emails work. */
+  emailEnabled: boolean;
   maxUploadBytes: number;
   maxUploadMb: number;
   version: string;
@@ -105,6 +109,12 @@ export interface ServerSettings {
   registrationEnabled: boolean;
   defaultQuotaBytes: number | null;
   requireAdmin2fa: boolean;
+  emailEnabled: boolean;
+  operatorName: string;
+  contactEmail: string | null;
+  termsText: string;
+  privacyText: string;
+  legalUpdatedAt: string | null;
   maxUploadBytes: number;
   maxUploadMb: number;
   version: string;
@@ -219,6 +229,7 @@ export function createSetup(
   password: string,
   instanceName: string,
   registrationEnabled = false,
+  contactEmail?: string,
 ): Promise<{ user: User; token: string }> {
   return request('/setup', {
     method: 'POST',
@@ -227,8 +238,25 @@ export function createSetup(
       password,
       instance_name: instanceName.trim() || undefined,
       registration_enabled: registrationEnabled,
+      contact_email: contactEmail?.trim() || undefined,
     },
   });
+}
+
+/* ---------------------------------------------------------------- legal -- */
+
+export interface LegalInfo {
+  instanceName: string;
+  operatorName: string;
+  contactEmail: string | null;
+  termsText: string;
+  privacyText: string;
+  updatedAt: string | null;
+  emailEnabled: boolean;
+}
+
+export function getLegal(signal?: AbortSignal): Promise<LegalInfo> {
+  return request('/legal', { signal });
 }
 
 /* ----------------------------------------------------------------- auth -- */
@@ -255,11 +283,37 @@ export function loginTwoFactor(challenge: string, code: string): Promise<AuthRes
   return request('/auth/login/2fa', { method: 'POST', body: { challenge, code } });
 }
 
-export function register(username: string, password: string, invite?: string): Promise<AuthResult> {
+export function register(
+  username: string,
+  password: string,
+  invite?: string,
+  email?: string,
+  acceptTerms = true,
+): Promise<AuthResult> {
   return request('/auth/register', {
     method: 'POST',
-    body: { username, password, invite: invite?.trim() || undefined },
+    body: {
+      username,
+      password,
+      invite: invite?.trim() || undefined,
+      email: email?.trim() || undefined,
+      acceptTerms,
+    },
   });
+}
+
+/** Ask for a password reset link. The server answers the same way for every address. */
+export function forgotPassword(email: string): Promise<{ success: boolean }> {
+  return request('/auth/forgot', { method: 'POST', body: { email } });
+}
+
+/** Set a new password from an email link. Sign in again with the new password. */
+export function resetPassword(token: string, password: string): Promise<{ success: boolean }> {
+  return request('/auth/reset', { method: 'POST', body: { token, password } });
+}
+
+export function verifyEmail(token: string): Promise<{ success: boolean }> {
+  return request('/auth/verify-email', { method: 'POST', body: { token } });
 }
 
 export function logout(): Promise<{ success: boolean }> {
@@ -336,6 +390,25 @@ export function revokeSession(id: string): Promise<{ success: boolean; current: 
 
 export function revokeOtherSessions(): Promise<{ success: boolean; revoked: number }> {
   return request('/user/sessions/revoke-others', { method: 'POST' });
+}
+
+/* ------------------------------------------------------ email and account -- */
+
+/** Set or clear the account email after a fresh identity check. Returns the updated user. */
+export function updateEmail(email: string, confirmToken: string): Promise<User> {
+  return request('/user/email', { method: 'PUT', body: { email }, confirmToken });
+}
+
+export function resendVerification(): Promise<{ success: boolean }> {
+  return request('/user/email/resend', { method: 'POST' });
+}
+
+export function deleteAccount(confirmToken: string): Promise<{ success: boolean }> {
+  return request('/user', {
+    method: 'DELETE',
+    body: { confirm: 'DELETE' },
+    confirmToken,
+  });
 }
 
 /* ----------------------------------------------------------------- stats -- */
@@ -550,6 +623,10 @@ export function updateServerSettings(body: {
   defaultQuotaBytes?: number;
   clearDefaultQuota?: boolean;
   requireAdmin2fa?: boolean;
+  operatorName?: string;
+  contactEmail?: string;
+  termsText?: string;
+  privacyText?: string;
 }): Promise<ServerSettings> {
   return request('/server/settings', { method: 'PATCH', body });
 }
@@ -658,11 +735,15 @@ export interface BackupImportResult {
   signedOut: boolean;
 }
 
-/** Download the backup archive as a Blob. Throws ApiError on failure. */
-export async function downloadBackup(confirmToken: string): Promise<{ blob: Blob; filename: string }> {
+/** Download a confirmed archive as a Blob. Throws ApiError on failure. */
+async function downloadConfirmedArchive(
+  path: string,
+  confirmToken: string,
+  fallbackName: string,
+): Promise<{ blob: Blob; filename: string }> {
   let response: Response;
   try {
-    response = await fetch('/api/server/backup/export', {
+    response = await fetch(`/api${path}`, {
       credentials: 'same-origin',
       headers: { 'X-Swoopd-Confirm': confirmToken },
     });
@@ -677,8 +758,18 @@ export async function downloadBackup(confirmToken: string): Promise<{ blob: Blob
   }
   const disposition = response.headers.get('Content-Disposition') ?? '';
   const match = /filename="([^"]+)"/.exec(disposition);
-  const filename = match ? match[1] : 'swoopd-backup.tar';
+  const filename = match ? match[1] : fallbackName;
   return { blob: await response.blob(), filename };
+}
+
+/** Download the server backup archive as a Blob. Throws ApiError on failure. */
+export function downloadBackup(confirmToken: string): Promise<{ blob: Blob; filename: string }> {
+  return downloadConfirmedArchive('/server/backup/export', confirmToken, 'swoopd-backup.tar');
+}
+
+/** Download everything in your own account as a .tar archive. */
+export function exportAccount(confirmToken: string): Promise<{ blob: Blob; filename: string }> {
+  return downloadConfirmedArchive('/user/export', confirmToken, 'swoopd-account.tar');
 }
 
 export function importBackup(
@@ -751,6 +842,9 @@ export interface BioLinkEditor {
 export interface BioDomain {
   id: string;
   hostname: string;
+  verificationToken: string;
+  verified: boolean;
+  verifiedAt: string | null;
   createdAt: string;
   lastSeenAt: string | null;
 }
@@ -834,6 +928,11 @@ export function addBioDomain(hostname: string): Promise<BioEditor> {
 
 export function deleteBioDomain(id: string): Promise<BioEditor> {
   return request(`/user/bio/domains/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+/** Check the domain's DNS TXT record and mark it verified on success. */
+export function verifyBioDomain(id: string): Promise<BioEditor> {
+  return request(`/user/bio/domains/${encodeURIComponent(id)}/verify`, { method: 'POST' });
 }
 
 export function getPublicBio(slug: string, signal?: AbortSignal): Promise<BioPublic> {

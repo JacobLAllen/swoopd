@@ -271,7 +271,8 @@ pub async fn enable_two_factor(
         ));
     }
 
-    // A session stolen before this change must not survive it.
+    // Pending email links and stolen sessions must not survive this change.
+    crate::routes::account::clear_auth_tokens(&state.db, &user.id).await?;
     let _ = delete_other_sessions(&state, &user.id, &headers).await;
     events::record(
         &state.db,
@@ -309,6 +310,7 @@ pub async fn disable_two_factor(
     .execute(&state.db)
     .await?;
 
+    crate::routes::account::clear_auth_tokens(&state.db, &user.id).await?;
     let revoked = delete_other_sessions(&state, &user.id, &headers)
         .await
         .unwrap_or(0);

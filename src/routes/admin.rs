@@ -6,7 +6,7 @@ use crate::http_util::ApiJson;
 use crate::models::{ServerSettings, UserDto, USER_COLS};
 use crate::state::AppState;
 use crate::util::{
-    dir_size, new_api_token, new_entity_id, now_iso, remove_file_if_exists, validate_password_for,
+    dir_size, new_api_token, new_entity_id, normalize_email, now_iso, validate_password_for,
     validate_username,
 };
 use axum::extract::{Path, Query, State};
@@ -25,6 +25,12 @@ pub struct UpdateServerBody {
     pub clear_default_quota: bool,
     /// Require two-factor authentication before admin pages can be used.
     pub require_admin_2fa: Option<bool>,
+    /// Legal page settings. Blank text clears the value and restores the
+    /// built-in template.
+    pub operator_name: Option<String>,
+    pub contact_email: Option<String>,
+    pub terms_text: Option<String>,
+    pub privacy_text: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -56,12 +62,19 @@ async fn build_settings(state: &AppState) -> AppResult<ServerSettings> {
     let user_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
         .fetch_one(&state.db)
         .await?;
+    let legal = crate::routes::legal::read_settings(&state.db).await?;
 
     Ok(ServerSettings {
         instance_name: name,
         registration_enabled: registration,
         default_quota_bytes: default_quota_bytes(&state.db).await?,
         require_admin_2fa: require_admin_2fa(&state.db).await?,
+        email_enabled: state.config.mail.is_some(),
+        operator_name: legal.operator_name,
+        contact_email: legal.contact_email,
+        terms_text: legal.terms_text,
+        privacy_text: legal.privacy_text,
+        legal_updated_at: legal.updated_at,
         max_upload_bytes: state.config.max_upload_bytes,
         max_upload_mb: state.config.max_upload_mb,
         version: env!("CARGO_PKG_VERSION").to_string(),
@@ -104,6 +117,33 @@ pub async fn update_server_settings(
             "Turn on two-factor authentication for your own account before requiring it for admins.",
         ));
     }
+    let operator_name = body.operator_name.as_deref().map(str::trim);
+    if let Some(name) = operator_name {
+        if name.chars().count() > 80 {
+            return Err(AppError::bad_request(
+                "Operator name must be 80 characters or fewer.",
+            ));
+        }
+    }
+    let contact_email = match body.contact_email.as_deref().map(str::trim) {
+        Some("") => Some(None),
+        Some(raw) => Some(Some(normalize_email(raw).map_err(|_| {
+            AppError::bad_request("Enter a valid contact email address, like help@example.com.")
+        })?)),
+        None => None,
+    };
+    for (value, label) in [
+        (body.terms_text.as_deref(), "Terms of Service"),
+        (body.privacy_text.as_deref(), "Privacy Policy"),
+    ] {
+        if let Some(text) = value {
+            if text.chars().count() > 20_000 {
+                return Err(AppError::bad_request(format!(
+                    "{label} text must be 20,000 characters or fewer."
+                )));
+            }
+        }
+    }
 
     let mut changed = false;
     if let Some(name) = name {
@@ -136,6 +176,49 @@ pub async fn update_server_settings(
             if required { "true" } else { "false" },
         )
         .await?;
+        changed = true;
+    }
+    let mut legal_changed = false;
+    if let Some(name) = operator_name {
+        if name.is_empty() {
+            sqlx::query("DELETE FROM settings WHERE key = 'operator_name'")
+                .execute(&state.db)
+                .await?;
+        } else {
+            set_setting(&state.db, "operator_name", name).await?;
+        }
+        legal_changed = true;
+    }
+    if let Some(email) = contact_email {
+        match email {
+            Some(email) => set_setting(&state.db, "contact_email", &email).await?,
+            None => {
+                sqlx::query("DELETE FROM settings WHERE key = 'contact_email'")
+                    .execute(&state.db)
+                    .await?;
+            }
+        }
+        legal_changed = true;
+    }
+    for (key, value) in [
+        ("terms_text", body.terms_text.as_deref()),
+        ("privacy_text", body.privacy_text.as_deref()),
+    ] {
+        if let Some(raw) = value {
+            let text = raw.trim();
+            if text.is_empty() {
+                sqlx::query("DELETE FROM settings WHERE key = ?")
+                    .bind(key)
+                    .execute(&state.db)
+                    .await?;
+            } else {
+                set_setting(&state.db, key, text).await?;
+            }
+            legal_changed = true;
+        }
+    }
+    if legal_changed {
+        set_setting(&state.db, "legal_updated_at", &now_iso()).await?;
         changed = true;
     }
     if changed {
@@ -442,6 +525,7 @@ pub async fn update_user(
             .bind(&id)
             .execute(&state.db)
             .await?;
+        crate::routes::account::clear_auth_tokens(&state.db, &id).await?;
         let token = new_api_token();
         sqlx::query("UPDATE users SET api_token = ? WHERE id = ?")
             .bind(&token)
@@ -477,41 +561,26 @@ pub async fn delete_user(
     if id == admin.0.id {
         return Err(AppError::bad_request("You cannot delete your own account."));
     }
-    let target_name: Option<String> =
-        sqlx::query_scalar("SELECT username FROM users WHERE id = ?")
+    let target: Option<(String, String)> =
+        sqlx::query_as("SELECT username, role FROM users WHERE id = ?")
             .bind(&id)
             .fetch_optional(&state.db)
             .await?;
-    let Some(target_name) = target_name else {
+    let Some((target_name, target_role)) = target else {
         return Err(AppError::not_found("User not found."));
     };
-
-    let files: Vec<(String, String)> =
-        sqlx::query_as("SELECT id, name FROM files WHERE user_id = ?")
-            .bind(&id)
-            .fetch_all(&state.db)
+    if target_role == "admin" {
+        let admins: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE role = 'admin'")
+            .fetch_one(&state.db)
             .await?;
-    let bio_assets: Option<(Option<String>, Option<String>)> =
-        sqlx::query_as("SELECT avatar, bg_image FROM bio_pages WHERE user_id = ?")
-            .bind(&id)
-            .fetch_optional(&state.db)
-            .await?;
-
-    sqlx::query("DELETE FROM users WHERE id = ?")
-        .bind(&id)
-        .execute(&state.db)
-        .await?;
-
-    for (file_id, name) in files {
-        remove_file_if_exists(&state.config.uploads_dir.join(&name)).await;
-        remove_file_if_exists(&state.config.thumbs_dir.join(format!("{file_id}.webp"))).await;
-    }
-    if let Some((avatar, background)) = bio_assets {
-        let bio_dir = state.config.uploads_dir.join("_bio");
-        for name in [avatar, background].into_iter().flatten() {
-            remove_file_if_exists(&bio_dir.join(&name)).await;
+        if admins <= 1 {
+            return Err(AppError::bad_request(
+                "You cannot delete the last admin account. Make another admin first.",
+            ));
         }
     }
+
+    crate::routes::account::remove_user_account(&state, &id).await?;
     events::record(
         &state.db,
         Some((&admin.0.id, &admin.0.username)),

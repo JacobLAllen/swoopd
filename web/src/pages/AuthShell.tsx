@@ -41,8 +41,12 @@ export function AuthShell({ title, lead, children, footer, variant = 'form' }: A
         {footer && <div className="auth-foot">{footer}</div>}
       </main>
       <footer className="auth-legal">
-        <span>Hosted file sharing</span>
-        <span>No install needed.</span>
+        <span>Hosted file sharing · No install needed.</span>
+        <nav className="auth-legal-links" aria-label="Legal">
+          <Link to="/terms">Terms</Link>
+          <Link to="/privacy">Privacy</Link>
+          <Link to="/contact">Contact</Link>
+        </nav>
       </footer>
     </div>
   );

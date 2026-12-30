@@ -8,6 +8,9 @@ CREATE TABLE IF NOT EXISTS users (
     role          TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
     quota_bytes   INTEGER,
     api_token     TEXT NOT NULL UNIQUE,
+    email         TEXT,
+    email_verified INTEGER NOT NULL DEFAULT 0,
+    terms_accepted_at TEXT,
     created_at    TEXT NOT NULL,
     totp_secret    TEXT,
     totp_enabled   INTEGER NOT NULL DEFAULT 0,
@@ -25,6 +28,17 @@ CREATE TABLE IF NOT EXISTS sessions (
     ip         TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+
+-- Short-lived, single-use tokens for email verification and password resets.
+CREATE TABLE IF NOT EXISTS auth_tokens (
+    token_hash TEXT PRIMARY KEY,
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind       TEXT NOT NULL CHECK (kind IN ('reset_password', 'verify_email')),
+    email      TEXT,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_tokens_user ON auth_tokens(user_id, kind);
 
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -145,6 +159,8 @@ CREATE TABLE IF NOT EXISTS bio_domains (
     id           TEXT PRIMARY KEY,
     user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     hostname     TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    verification_token TEXT,
+    verified_at  TEXT,
     created_at   TEXT NOT NULL,
     last_seen_at TEXT
 );

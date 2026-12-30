@@ -8,6 +8,7 @@ import {
   Plus,
   RotateCcw,
   Save,
+  ShieldCheck,
   Trash2,
   Upload,
   UserRound,
@@ -25,6 +26,7 @@ import {
   saveBioLinks,
   updateBio,
   uploadBioImage,
+  verifyBioDomain,
   type BioEditor,
   type BioLinkInput,
   type BioPublic,
@@ -151,6 +153,7 @@ export function BioBuilderPage() {
   const [mediaBusy, setMediaBusy] = useState<string | null>(null);
   const [domainInput, setDomainInput] = useState('');
   const [domainBusy, setDomainBusy] = useState(false);
+  const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const avatarInput = useRef<HTMLInputElement>(null);
   const backgroundInput = useRef<HTMLInputElement>(null);
 
@@ -353,7 +356,7 @@ export function BioBuilderPage() {
       const result = await addBioDomain(hostname);
       setBio((current) => (current ? { ...current, domains: result.domains } : current));
       setDomainInput('');
-      notify(`${hostname.toLowerCase()} connected.`, 'ok');
+      notify(`${hostname.toLowerCase()} added. Add the DNS record shown to verify it.`, 'ok');
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : 'Could not connect the domain. Try again.');
     } finally {
@@ -373,6 +376,25 @@ export function BioBuilderPage() {
       setError(caught instanceof ApiError ? caught.message : 'Could not remove the domain. Try again.');
     } finally {
       setDomainBusy(false);
+    }
+  };
+
+  const verifyDomain = async (id: string, hostname: string) => {
+    if (verifyingId) return;
+    setVerifyingId(id);
+    setError(null);
+    try {
+      const result = await verifyBioDomain(id);
+      setBio((current) => (current ? { ...current, domains: result.domains } : current));
+      notify(`${hostname} verified.`, 'ok');
+    } catch (caught) {
+      setError(
+        caught instanceof ApiError
+          ? caught.message
+          : 'Could not verify the domain. Check the TXT record and try again.',
+      );
+    } finally {
+      setVerifyingId(null);
     }
   };
 
@@ -943,24 +965,68 @@ export function BioBuilderPage() {
                 <ul className="bio-domain-list">
                   {bio.domains.map((domain) => {
                     const seen = formatDay(domain.lastSeenAt);
+                    const txtName = `_swoopd.${domain.hostname}`;
+                    const txtValue = `swoopd-verify=${domain.verificationToken}`;
                     return (
-                      <li key={domain.id} className="bio-domain-row">
-                        <span className="bio-domain-icon" aria-hidden="true">
-                          <Globe size={16} />
-                        </span>
-                        <span className="bio-domain-text">
-                          <strong className="mono">{domain.hostname}</strong>
-                          <span>{seen ? `Last visit ${seen}` : 'Waiting for the first visit'}</span>
-                        </span>
-                        <button
-                          type="button"
-                          className="icon-btn icon-btn-sm icon-btn-danger"
-                          onClick={() => void removeDomain(domain.id, domain.hostname)}
-                          disabled={domainBusy}
-                          aria-label={`Remove ${domain.hostname}`}
-                        >
-                          <Trash2 size={15} aria-hidden="true" />
-                        </button>
+                      <li key={domain.id} className="bio-domain-item">
+                        <div className="bio-domain-row">
+                          <span className="bio-domain-icon" aria-hidden="true">
+                            <Globe size={16} />
+                          </span>
+                          <span className="bio-domain-text">
+                            <strong className="mono">{domain.hostname}</strong>
+                            <span className="bio-domain-meta">
+                              {domain.verified ? (
+                                <span className="badge badge-ok">Verified</span>
+                              ) : (
+                                <span className="badge badge-warn">Waiting for DNS</span>
+                              )}
+                              <span>{seen ? `Last visit ${seen}` : 'No visits yet'}</span>
+                            </span>
+                          </span>
+                          {!domain.verified && (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-ghost"
+                              onClick={() => void verifyDomain(domain.id, domain.hostname)}
+                              disabled={verifyingId !== null || domainBusy}
+                            >
+                              {verifyingId === domain.id ? (
+                                <Spinner size={14} />
+                              ) : (
+                                <ShieldCheck size={14} aria-hidden="true" />
+                              )}
+                              {verifyingId === domain.id ? 'Checking…' : 'Verify'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="icon-btn icon-btn-sm icon-btn-danger"
+                            onClick={() => void removeDomain(domain.id, domain.hostname)}
+                            disabled={domainBusy || verifyingId !== null}
+                            aria-label={`Remove ${domain.hostname}`}
+                          >
+                            <Trash2 size={15} aria-hidden="true" />
+                          </button>
+                        </div>
+                        {!domain.verified && (
+                          <div className="bio-domain-dns">
+                            <p>
+                              Add this TXT record at your DNS provider, then select <strong>Verify</strong>. DNS
+                              changes can take a few minutes to show up.
+                            </p>
+                            <div className="bio-domain-record">
+                              <span className="bio-dns-label">Name</span>
+                              <code>{txtName}</code>
+                              <CopyButton text={txtName} label="Copy name" iconOnly title="Copy TXT record name" />
+                            </div>
+                            <div className="bio-domain-record">
+                              <span className="bio-dns-label">Value</span>
+                              <code>{txtValue}</code>
+                              <CopyButton text={txtValue} label="Copy value" iconOnly title="Copy TXT record value" />
+                            </div>
+                          </div>
+                        )}
                       </li>
                     );
                   })}
@@ -1014,11 +1080,21 @@ export function BioBuilderPage() {
                       <span className="mono">ALIAS</span> or <span className="mono">A</span> record to the same
                       server as <span className="mono">{hostTarget}</span>.
                     </li>
-                    <li>Add the domain above. The page opens at your domain as soon as DNS resolves.</li>
+                    <li>
+                      Add the domain above. Swoopd shows a <span className="mono">TXT</span> record for it.
+                    </li>
+                    <li>
+                      Create that <span className="mono">TXT</span> record at your DNS provider, then select{' '}
+                      <strong>Verify</strong> beside the domain.
+                    </li>
+                    <li>
+                      After verification, your bio page opens at the domain over HTTPS. The server gets the certificate
+                      for the new domain automatically.
+                    </li>
                   </ol>
                   <p className="hint">
-                    Behind a reverse proxy, pass the original <span className="mono">Host</span> header and serve
-                    HTTPS for the new domain.
+                    Keep ports 80 and 443 open so the server can get an HTTPS certificate for the new domain. A domain
+                    that is not verified does not serve your bio page.
                   </p>
                 </div>
               </div>

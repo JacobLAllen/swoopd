@@ -2,9 +2,9 @@ use crate::config::Config;
 use crate::error::{AppError, AppResult};
 use crate::ratelimit::{
     client_ip, retry_after_secs, KeyedLimiter, RateLimiter, ACCOUNT_LOGIN_ATTEMPTS,
-    ACCOUNT_LOGIN_WINDOW, ATTEMPT_WINDOW, GLOBAL_ATTEMPTS, LOGIN_ATTEMPTS, PASSWORD_ATTEMPTS,
-    REGISTER_ATTEMPTS, SETUP_ATTEMPTS, UNLOCK_ATTEMPTS, UPLOAD_ATTEMPTS, USER_UPLOAD_ATTEMPTS,
-    USER_UPLOAD_WINDOW,
+    ACCOUNT_LOGIN_WINDOW, ATTEMPT_WINDOW, EMAIL_ATTEMPTS, EMAIL_WINDOW, GLOBAL_ATTEMPTS,
+    LOGIN_ATTEMPTS, PASSWORD_ATTEMPTS, REGISTER_ATTEMPTS, SETUP_ATTEMPTS, TOKEN_ATTEMPTS,
+    UNLOCK_ATTEMPTS, UPLOAD_ATTEMPTS, USER_UPLOAD_ATTEMPTS, USER_UPLOAD_WINDOW,
 };
 use axum::http::HeaderMap;
 use sqlx::SqlitePool;
@@ -75,6 +75,11 @@ pub struct Inner {
     pub setup_limiter: RateLimiter,
     pub password_limiter: RateLimiter,
     pub unlock_limiter: RateLimiter,
+    /// Email requests (password reset, verification resend, email change).
+    pub email_limiter: RateLimiter,
+    /// Reset and verification token attempts, and custom-domain DNS checks.
+    pub token_limiter: RateLimiter,
+    pub domain_verify_limiter: RateLimiter,
     /// Broad per-IP ceiling across every route.
     pub global_limiter: RateLimiter,
     /// Upload requests per IP address.
@@ -98,6 +103,9 @@ impl AppState {
             setup_limiter: RateLimiter::new(SETUP_ATTEMPTS, ATTEMPT_WINDOW),
             password_limiter: RateLimiter::new(PASSWORD_ATTEMPTS, ATTEMPT_WINDOW),
             unlock_limiter: RateLimiter::new(UNLOCK_ATTEMPTS, ATTEMPT_WINDOW),
+            email_limiter: RateLimiter::new(EMAIL_ATTEMPTS, EMAIL_WINDOW),
+            token_limiter: RateLimiter::new(TOKEN_ATTEMPTS, EMAIL_WINDOW),
+            domain_verify_limiter: RateLimiter::new(TOKEN_ATTEMPTS, EMAIL_WINDOW),
             global_limiter: RateLimiter::new(GLOBAL_ATTEMPTS, ATTEMPT_WINDOW),
             upload_limiter: RateLimiter::new(UPLOAD_ATTEMPTS, ATTEMPT_WINDOW),
             account_login_limiter: KeyedLimiter::new(ACCOUNT_LOGIN_ATTEMPTS, ACCOUNT_LOGIN_WINDOW),

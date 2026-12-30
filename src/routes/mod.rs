@@ -1,3 +1,4 @@
+pub mod account;
 pub mod admin;
 pub mod auth;
 pub mod backup;
@@ -5,6 +6,7 @@ pub mod bio;
 pub mod files;
 pub mod folders;
 pub mod invites;
+pub mod legal;
 pub mod public;
 pub mod security;
 pub mod serve;
@@ -22,7 +24,7 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, OriginalUri, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use axum::Router;
 use std::net::SocketAddr;
 use tower_http::trace::TraceLayer;
@@ -248,13 +250,20 @@ pub fn build_router(state: AppState) -> Router {
     let api = Router::new()
         .route("/healthcheck", get(public::healthcheck))
         .route("/stats", get(public::public_stats))
+        .route("/legal", get(legal::get_legal))
         .route("/setup", get(auth::setup_status).post(auth::setup))
         .route("/auth/login", post(auth::login))
         .route("/auth/login/2fa", post(auth::login_2fa))
         .route("/auth/register", post(auth::register))
+        .route("/auth/forgot", post(auth::forgot_password))
+        .route("/auth/reset", post(auth::reset_password))
+        .route("/auth/verify-email", post(account::verify_email))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/me", get(auth::me))
-        .route("/user", patch(auth::update_me))
+        .route("/user", patch(auth::update_me).delete(account::delete_account))
+        .route("/user/email", put(account::update_email))
+        .route("/user/email/resend", post(account::resend_verification))
+        .route("/user/export", get(account::export_account))
         .route("/user/confirm", post(security::confirm_identity))
         .route("/user/token", get(auth::get_token))
         .route("/user/token/rotate", post(auth::rotate_token))
@@ -317,7 +326,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/invites", get(invites::list_invites).post(invites::create_invite))
         .route("/invites/{id}", delete(invites::delete_invite))
         .route("/user/bio", get(bio::get_bio).patch(bio::update_bio))
-        .route("/user/bio/links", axum::routing::put(bio::replace_links))
+        .route("/user/bio/links", put(bio::replace_links))
         .route(
             "/user/bio/avatar",
             post(bio::upload_avatar).layer(DefaultBodyLimit::max(bio_image_limit)),
@@ -328,6 +337,8 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/user/bio/domains", post(bio::add_domain))
         .route("/user/bio/domains/{id}", delete(bio::delete_domain))
+        .route("/user/bio/domains/{id}/verify", post(bio::verify_domain))
+        .route("/bio/domain-check", get(bio::domain_check))
         .route("/bio/resolve", get(bio::resolve_domain))
         .route("/bio/asset/{name}", get(bio::public_asset))
         .route("/bio/{slug}", get(bio::public_bio))

@@ -90,6 +90,12 @@ admin
 Correct-Horse-9-Battery
 Correct-Horse-9-Battery
 n
+help@files.example.com
+y
+smtps://smtp.example.com:465
+smtp-user
+TestSmtpPass789
+swoopd@files.example.com
 y
 s3:s3.us-west-004.backblazeb2.com/swoopd-backups
 TestBackupPass123
@@ -105,6 +111,8 @@ expect_log "$OUT/fresh.log" "Web address:     https://files.example.com"
 expect_log "$OUT/fresh.log" "Install folder:  $NEW_DIR"
 expect_log "$OUT/fresh.log" "Admin username:  admin"
 expect_log "$OUT/fresh.log" "Open sign-up:    off"
+expect_log "$OUT/fresh.log" "Contact email:   help@files.example.com"
+expect_log "$OUT/fresh.log" "Outbound email:  yes (SMTP)"
 expect_log "$OUT/fresh.log" "Nightly backups: yes"
 expect_log "$OUT/fresh.log" "cd $NEW_DIR && docker compose --profile https up -d --build"
 expect_log "$OUT/fresh.log" "POST http://127.0.0.1:3000/api/setup (admin 'admin', open sign-up: false)"
@@ -126,10 +134,15 @@ expect_file "$PREVIEW_ENV" "RESTIC_PASSWORD='TestBackupPass123'"
 expect_file "$PREVIEW_ENV" "AWS_ACCESS_KEY_ID='TestKeyId123'"
 expect_file "$PREVIEW_ENV" "AWS_SECRET_ACCESS_KEY='TestSecretKey456'"
 expect_file "$PREVIEW_ENV" "AWS_DEFAULT_REGION='us-west-004'"
+expect_file "$PREVIEW_ENV" "SMTP_URL='smtps://smtp.example.com:465'"
+expect_file "$PREVIEW_ENV" "SMTP_USERNAME='smtp-user'"
+expect_file "$PREVIEW_ENV" "SMTP_PASSWORD='TestSmtpPass789'"
+expect_file "$PREVIEW_ENV" "MAIL_FROM='swoopd@files.example.com'"
 expect_private "$PREVIEW_ENV" "the preview .env file"
 if grep -qF 'Correct-Horse-9-Battery' "$OUT/fresh.log" ||
   grep -qF 'TestBackupPass123' "$OUT/fresh.log" ||
-  grep -qF 'TestSecretKey456' "$OUT/fresh.log"; then
+  grep -qF 'TestSecretKey456' "$OUT/fresh.log" ||
+  grep -qF 'TestSmtpPass789' "$OUT/fresh.log"; then
   fail "the dry-run output showed a secret answer"
 fi
 pass "new-install dry run planned the steps and wrote a private preview .env"
@@ -155,6 +168,8 @@ cat "$OUT/update.log"
 
 expect_log "$OUT/update.log" "Found an existing Swoopd install in $EXISTING_DIR (https://files.example.com)."
 expect_log "$OUT/update.log" "Mode:            update the existing install (keep .env and data)"
+expect_log "$OUT/update.log" "Backing up data before the update"
+expect_log "$OUT/update.log" "cd $EXISTING_DIR && ./scripts/backup.sh"
 expect_log "$OUT/update.log" "Keeping the existing configuration"
 expect_log "$OUT/update.log" "$EXISTING_DIR/.env stays as it is."
 expect_log "$OUT/update.log" "cd $EXISTING_DIR && docker compose --profile backup build backup"

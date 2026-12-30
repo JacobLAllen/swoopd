@@ -5,7 +5,7 @@ import { AuthShell } from './AuthShell';
 import { Spinner } from '../components/Bits';
 import { ApiError, createSetup } from '../api';
 import { useAuth, useTitle } from '../lib/auth';
-import { validatePassword, validateUsername } from '../lib/validate';
+import { validateEmail, validatePassword, validateUsername } from '../lib/validate';
 
 type Step = 1 | 2 | 3;
 
@@ -51,6 +51,7 @@ export function SetupPage() {
   const [confirm, setConfirm] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [registration, setRegistration] = useState(true);
+  const [contactEmail, setContactEmail] = useState('');
   const [touched, setTouched] = useState({ username: false, password: false, confirm: false });
   const [error, setError] = useState<string | null>(null);
   const [again, setAgain] = useState(false);
@@ -89,10 +90,22 @@ export function SetupPage() {
       setStep(2);
       return;
     }
+    const emailProblem = validateEmail(contactEmail, true);
+    if (emailProblem) {
+      setStep(3);
+      setError(emailProblem);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      const result = await createSetup(username.trim(), password, instanceName, registration);
+      const result = await createSetup(
+        username.trim(),
+        password,
+        instanceName,
+        registration,
+        contactEmail.trim() || undefined,
+      );
       signIn(result.user);
       await refreshSetup();
       navigate('/dashboard', { replace: true });
@@ -298,6 +311,26 @@ export function SetupPage() {
                 </span>
               </span>
             </label>
+            <div className="field">
+              <label htmlFor="setup-contact">Contact email</label>
+              <input
+                id="setup-contact"
+                name="contact-email"
+                className="input"
+                type="email"
+                autoComplete="email"
+                autoCapitalize="none"
+                spellCheck={false}
+                placeholder="help@example.com"
+                value={contactEmail}
+                onChange={(event) => setContactEmail(event.target.value)}
+                required
+              />
+              <p className="hint">
+                Shown on the Terms, Privacy, and contact pages so visitors can send support, abuse, or privacy
+                requests. You can edit the legal pages later in Settings.
+              </p>
+            </div>
           </div>
         )}
 
