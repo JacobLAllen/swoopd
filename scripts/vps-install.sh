@@ -989,7 +989,7 @@ setup_backups() {
 finish() {
   if [ "$DRY_RUN" = 1 ]; then
     say ""
-    say "Dry run complete. Nothing on this server was changed."
+    say "Dry run finished. Nothing on this server was changed."
     say "Preview files (including .env when the install is new): $STAGE_DIR"
     say "Delete the preview folder when you are done."
     return 0

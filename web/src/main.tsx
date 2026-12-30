@@ -14,6 +14,10 @@ import { ThemeProvider } from './lib/theme';
 import { ToastProvider } from './lib/toast';
 import { AuthProvider } from './lib/auth';
 
+// Temporary test break: this type error must fail the Dashboard build check.
+const brokenDashboardBuild: number = 'broken';
+void brokenDashboardBuild;
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <BrowserRouter>
