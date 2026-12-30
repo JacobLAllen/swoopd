@@ -1228,8 +1228,9 @@ function LegalPanel() {
               onChange={(event) => setPrivacyText(event.target.value)}
             />
             <p className="hint">
-              Use a blank line between paragraphs. Lines that start with “- ” become a bullet list. The contact email is
-              added to the built-in templates automatically.
+              Use a blank line between paragraphs. A line that starts with a number and a period, like “1. Your account”,
+              becomes a heading. Lines that start with “- ” become a bullet list. The contact email is added to the
+              built-in templates automatically.
             </p>
           </div>
           {formError && (
