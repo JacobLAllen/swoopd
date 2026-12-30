@@ -4,10 +4,23 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use std::env;
 use std::fs;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 /// Default instance name and brand shown in the API and HTML pages.
 pub const APP_NAME: &str = "Swoopd";
+
+/// Optional outgoing email settings. Built only when `SMTP_URL` is set.
+#[derive(Debug, Clone)]
+pub struct MailConfig {
+    pub smtp_url: String,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    /// Full From header, for example `Swoopd <no-reply@example.com>`.
+    pub from: String,
+    /// Plain address used for the SMTP envelope sender.
+    pub from_address: String,
+}
 
 /// Runtime configuration, loaded once from environment variables.
 #[derive(Debug, Clone)]
@@ -21,6 +34,8 @@ pub struct Config {
     pub tmp_dir: PathBuf,
     pub frontend_dir: PathBuf,
     pub public_url: Option<String>,
+    pub mail: Option<MailConfig>,
+    pub dns_resolvers: Vec<SocketAddr>,
     pub trusted_proxies: TrustedProxies,
     pub max_upload_bytes: u64,
     pub max_upload_mb: u64,
@@ -76,6 +91,9 @@ impl Config {
             .map(|value| validate_public_url(&value))
             .transpose()?;
 
+        let mail = load_mail(public_url.as_deref())?;
+        let dns_resolvers = load_dns_resolvers()?;
+
         let session_days = env::var("SESSION_DAYS")
             .ok()
             .and_then(|value| value.parse::<i64>().ok())
@@ -103,6 +121,8 @@ impl Config {
             tmp_dir,
             frontend_dir,
             public_url,
+            mail,
+            dns_resolvers,
             trusted_proxies,
             max_upload_bytes: max_upload_mb * 1024 * 1024,
             max_upload_mb,
@@ -112,6 +132,131 @@ impl Config {
             secret,
         })
     }
+}
+
+/// Optional SMTP settings. When `SMTP_URL` is empty, email features stay off.
+fn load_mail(public_url: Option<&str>) -> AppResult<Option<MailConfig>> {
+    let raw_url = match env::var("SMTP_URL") {
+        Ok(value) => value.trim().to_string(),
+        Err(_) => return Ok(None),
+    };
+    if raw_url.is_empty() {
+        return Ok(None);
+    }
+    if public_url.is_none() {
+        return Err(AppError::Internal(
+            "PUBLIC_URL must be set when SMTP_URL is set, so email links use your public address".into(),
+        ));
+    }
+    if raw_url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(AppError::Internal("SMTP_URL must not contain spaces or control characters".into()));
+    }
+    let parsed = url::Url::parse(&raw_url)
+        .map_err(|_| AppError::Internal("SMTP_URL must be a smtp:// or smtps:// address".into()))?;
+    if !matches!(parsed.scheme(), "smtp" | "smtps")
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !matches!(parsed.path(), "" | "/")
+    {
+        return Err(AppError::Internal(
+            "SMTP_URL must be smtp://host[:port] or smtps://host[:port], with no path, query, or credentials".into(),
+        ));
+    }
+    let smtp_url = raw_url.trim_end_matches('/').to_string();
+
+    let username = env::var("SMTP_USERNAME")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let password = env::var("SMTP_PASSWORD")
+        .ok()
+        .filter(|value| !value.is_empty());
+    if username.is_some() != password.is_some() {
+        return Err(AppError::Internal(
+            "SMTP_USERNAME and SMTP_PASSWORD must be set together".into(),
+        ));
+    }
+    for value in [username.as_deref(), password.as_deref()].into_iter().flatten() {
+        if value.chars().any(|c| c.is_control()) {
+            return Err(AppError::Internal(
+                "SMTP_USERNAME and SMTP_PASSWORD must not contain control characters".into(),
+            ));
+        }
+    }
+
+    let from_raw = env::var("MAIL_FROM")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| AppError::Internal("MAIL_FROM is required when SMTP_URL is set".into()))?;
+    if !from_raw.is_ascii() || from_raw.len() > 320 || from_raw.chars().any(|c| c.is_control()) {
+        return Err(AppError::Internal(
+            "MAIL_FROM must use plain ASCII characters, like Swoopd <no-reply@example.com>".into(),
+        ));
+    }
+    let from_address = extract_address(&from_raw).ok_or_else(|| {
+        AppError::Internal("MAIL_FROM must contain a valid email address, like Swoopd <no-reply@example.com>".into())
+    })?;
+
+    Ok(Some(MailConfig {
+        smtp_url,
+        username,
+        password,
+        from: from_raw,
+        from_address,
+    }))
+}
+
+/// Pull the address out of `Name <user@example.com>` or a bare address.
+fn extract_address(raw: &str) -> Option<String> {
+    let candidate = if let Some(start) = raw.rfind('<') {
+        let rest = &raw[start + 1..];
+        let end = rest.find('>')?;
+        if !rest[end + 1..].trim().is_empty() {
+            return None;
+        }
+        &rest[..end]
+    } else {
+        raw
+    };
+    crate::util::normalize_email(candidate).ok()
+}
+
+/// Addresses used to look up custom-domain TXT records. Defaults to two
+/// public resolvers; set `DNS_RESOLVER` to use your own.
+fn load_dns_resolvers() -> AppResult<Vec<SocketAddr>> {
+    let raw = env::var("DNS_RESOLVER").ok();
+    let list = raw
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("1.1.1.1:53,8.8.8.8:53");
+    let mut resolvers: Vec<SocketAddr> = Vec::new();
+    for entry in list.split(',') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let address = if let Ok(address) = entry.parse::<SocketAddr>() {
+            address
+        } else if let Ok(ip) = entry.parse::<IpAddr>() {
+            SocketAddr::new(ip, 53)
+        } else {
+            return Err(AppError::Internal(format!(
+                "invalid DNS_RESOLVER entry \"{entry}\": use an IP address such as 1.1.1.1 or 1.1.1.1:53"
+            )));
+        };
+        resolvers.push(address);
+    }
+    if resolvers.is_empty() {
+        return Err(AppError::Internal(
+            "DNS_RESOLVER must list at least one DNS server".into(),
+        ));
+    }
+    Ok(resolvers)
 }
 
 /// PUBLIC_URL builds share links, so it must be a plain http(s) origin.

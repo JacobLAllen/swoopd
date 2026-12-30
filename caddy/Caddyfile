@@ -1,12 +1,11 @@
-# Caddy gets and renews HTTPS certificates for SWOOPD_DOMAIN automatically.
+# Caddy gets and renews HTTPS certificates automatically.
+#
 # Set SWOOPD_DOMAIN in .env (see .env.production.example), then start Caddy:
 #   docker compose --profile https up -d --build
 #
-# To serve a custom bio domain, add another site block in this file and
-# restart Caddy:
-#   links.example.com {
-#       reverse_proxy swoopd:3000
-#   }
+# Custom bio domains that a user verified by DNS TXT record get a certificate on
+# first request. Caddy asks Swoopd before it gets a certificate, so unknown or
+# unverified host names are refused and cannot fill the certificate logs.
 #
 # Caddy forwards the original Host header and sets X-Forwarded-For and
 # X-Forwarded-Proto for Swoopd.
@@ -18,9 +17,12 @@
 			idle 2m
 		}
 	}
+	on_demand_tls {
+		ask http://swoopd:3000/api/bio/domain-check
+	}
 }
 
-{$SWOOPD_DOMAIN} {
+(swoopd) {
 	encode zstd gzip
 
 	header {
@@ -36,4 +38,17 @@
 	}
 
 	reverse_proxy swoopd:3000
+}
+
+# Main site.
+{$SWOOPD_DOMAIN} {
+	import swoopd
+}
+
+# Verified custom bio domains.
+https:// {
+	tls {
+		on_demand
+	}
+	import swoopd
 }

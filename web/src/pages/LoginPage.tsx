@@ -9,6 +9,7 @@ import { useAuth, useTitle } from '../lib/auth';
 export function LoginPage() {
   useTitle('Sign in');
   const { setup, signIn } = useAuth();
+  const emailEnabled = setup?.emailEnabled ?? false;
   const navigate = useNavigate();
   const location = useLocation();
   const [username, setUsername] = useState('');
@@ -20,6 +21,7 @@ export function LoginPage() {
   const [busy, setBusy] = useState(false);
 
   const from = (location.state as { from?: string } | null)?.from;
+  const notice = (location.state as { notice?: string } | null)?.notice;
   const target = from && from.startsWith('/dashboard') ? from : '/dashboard';
   const verifying = challenge !== null;
 
@@ -94,6 +96,11 @@ export function LoginPage() {
       }
     >
       <form className="form" onSubmit={onSubmit} noValidate>
+        {notice && !verifying && (
+          <div className="auth-notice" role="status">
+            <span>{notice}</span>
+          </div>
+        )}
         {verifying ? (
           <div className="field">
             <label htmlFor="login-code">Authentication code</label>
@@ -131,7 +138,14 @@ export function LoginPage() {
               />
             </div>
             <div className="field">
-              <label htmlFor="login-password">Password</label>
+              <div className="label-row">
+                <label htmlFor="login-password">Password</label>
+                {emailEnabled && (
+                  <Link to="/forgot" className="label-link">
+                    Forgot password?
+                  </Link>
+                )}
+              </div>
               <div className="input-wrap">
                 <input
                   id="login-password"

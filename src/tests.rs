@@ -2,24 +2,28 @@
 //! clear-on-success for login, setup, registration, password change, and unlock.
 
 use crate::auth::{fetch_user, AdminUser, AuthUser};
-use crate::config::Config;
+use crate::config::{Config, MailConfig};
 use crate::db;
 use crate::error::AppResult;
 use crate::http_util::ApiJson;
 use crate::models::UserDto;
 use crate::ratelimit::TrustedProxies;
-use crate::routes::admin;
-use crate::routes::auth::{self, LoginBody, RegisterBody, SetupBody, TwoFactorLoginBody, UpdateMeBody};
+use crate::routes::admin::{self, UpdateServerBody};
+use crate::routes::auth::{
+    self, ForgotBody, LoginBody, RegisterBody, ResetBody, SetupBody, TwoFactorLoginBody, UpdateMeBody,
+};
+use crate::routes::bio::{self, DomainBody, DomainCheckQuery};
 use crate::routes::invites;
 use crate::routes::security::{self, CodeBody, ConfirmIdentityBody, PasswordBody};
 use crate::routes::serve::{self, UnlockForm};
+use crate::routes::{account, legal};
 use crate::state::AppState;
 use crate::util::{new_api_token, new_entity_id, now_iso, random_hex};
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHasher, SaltString};
 use argon2::{Algorithm, Argon2, Params, Version};
 use axum::body::to_bytes;
-use axum::extract::{ConnectInfo, Form, Path, State};
+use axum::extract::{ConnectInfo, Form, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -42,6 +46,26 @@ impl TestApp {
     }
 
     async fn with_trusted_proxies(trusted_proxies: TrustedProxies) -> Self {
+        Self::build(trusted_proxies, None).await
+    }
+
+    /// Test app with SMTP configured but no public URL, so email links are
+    /// created in the database while background sends return early.
+    async fn with_offline_mail() -> Self {
+        Self::build(
+            TrustedProxies::loopback(),
+            Some(MailConfig {
+                smtp_url: "smtps://smtp.example.com:465".to_string(),
+                username: None,
+                password: None,
+                from: "Swoopd <no-reply@example.com>".to_string(),
+                from_address: "no-reply@example.com".to_string(),
+            }),
+        )
+        .await
+    }
+
+    async fn build(trusted_proxies: TrustedProxies, mail: Option<MailConfig>) -> Self {
         let dir = std::env::temp_dir().join(format!("swoopd-test-{}", random_hex(8)));
         let config = Config {
             host: "127.0.0.1".to_string(),
@@ -53,6 +77,8 @@ impl TestApp {
             tmp_dir: dir.join("tmp"),
             frontend_dir: dir.join("dist"),
             public_url: None,
+            mail,
+            dns_resolvers: Vec::new(),
             trusted_proxies,
             max_upload_bytes: 100 * 1024 * 1024,
             max_upload_mb: 100,
@@ -234,6 +260,15 @@ fn headers_with_confirm(token: &str) -> HeaderMap {
     headers
 }
 
+async fn confirmed_headers(app: &TestApp, user_id: &str, xff: &str) -> HeaderMap {
+    let mut headers = confirm_headers(app, user_id).await;
+    headers.insert(
+        "x-forwarded-for",
+        HeaderValue::from_str(xff).expect("valid X-Forwarded-For"),
+    );
+    headers
+}
+
 async fn http_confirm_token(server: &HttpServer, cookie: &str) -> String {
     let body = format!(r#"{{"password":"{TEST_PASSWORD}"}}"#);
     let response = server
@@ -267,6 +302,7 @@ async fn call_setup(
             password: password.to_string(),
             instance_name: None,
             registration_enabled: None,
+            contact_email: None,
         }),
     )
     .await
@@ -305,6 +341,8 @@ async fn call_register_with_invite(
             username: username.to_string(),
             password: password.to_string(),
             invite: invite.map(str::to_string),
+            email: None,
+            accept_terms: true,
         }),
     )
     .await
@@ -2457,5 +2495,860 @@ async fn http_rejects_cross_origin_writes_and_sets_security_headers() {
     assert!(csp.contains("frame-ancestors 'none'"), "csp: {csp}");
     assert!(csp.contains("upgrade-insecure-requests"), "csp: {csp}");
     drop(server);
+    app.cleanup().await;
+}
+
+async fn call_register_full(
+    app: &TestApp,
+    xff: &str,
+    username: &str,
+    password: &str,
+    email: Option<&str>,
+    accept_terms: bool,
+) -> AppResult<Response> {
+    auth::register(
+        State(app.state.clone()),
+        ConnectInfo(peer()),
+        headers_for(xff),
+        ApiJson(RegisterBody {
+            username: username.to_string(),
+            password: password.to_string(),
+            invite: None,
+            email: email.map(str::to_string),
+            accept_terms,
+        }),
+    )
+    .await
+}
+
+async fn make_member(app: &TestApp, username: &str, password: &str) -> AuthUser {
+    let user = insert_user(app, username, password).await;
+    sqlx::query("UPDATE users SET role = 'user' WHERE id = ?")
+        .bind(&user.0.id)
+        .execute(&app.state.db)
+        .await
+        .expect("set member role");
+    let user = fetch_user(&app.state, &user.0.id)
+        .await
+        .expect("fetch member")
+        .expect("member exists");
+    AuthUser(user)
+}
+
+#[tokio::test]
+async fn registration_requires_terms_and_stores_optional_email() {
+    let app = TestApp::new().await;
+    let response = auth::setup(
+        State(app.state.clone()),
+        ConnectInfo(peer()),
+        headers_for("203.0.113.10"),
+        ApiJson(SetupBody {
+            username: "admin".to_string(),
+            password: TEST_PASSWORD.to_string(),
+            instance_name: Some("Acme Files".to_string()),
+            registration_enabled: Some(true),
+            contact_email: Some("Help@Acme.Example".to_string()),
+        }),
+    )
+    .await
+    .expect("setup");
+    assert_eq!(response.status(), StatusCode::OK);
+    let info = legal::get_legal(State(app.state.clone()))
+        .await
+        .expect("legal info")
+        .0;
+    assert_eq!(info.instance_name, "Acme Files");
+    assert_eq!(info.operator_name, "Acme Files");
+    assert_eq!(info.contact_email.as_deref(), Some("help@acme.example"));
+    assert!(!info.email_enabled);
+    assert!(info.terms_text.contains("Acme Files"), "{}", info.terms_text);
+    assert!(info.terms_text.contains("help@acme.example"), "{}", info.terms_text);
+    assert!(info.privacy_text.contains("help@acme.example"), "{}", info.privacy_text);
+    assert!(info.updated_at.is_none());
+
+    // Terms must be accepted.
+    let error = call_register_full(
+        &app,
+        "203.0.113.11",
+        "alice",
+        TEST_PASSWORD,
+        Some("Alice@Example.com"),
+        false,
+    )
+    .await
+    .expect_err("terms required");
+    assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
+
+    // Invalid email is refused.
+    let error = call_register_full(
+        &app,
+        "203.0.113.12",
+        "alice",
+        TEST_PASSWORD,
+        Some("not-an-email"),
+        true,
+    )
+    .await
+    .expect_err("invalid email");
+    assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
+
+    let response = call_register_full(
+        &app,
+        "203.0.113.13",
+        "alice",
+        TEST_PASSWORD,
+        Some("Alice@Example.com"),
+        true,
+    )
+    .await
+    .expect("register alice");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["user"]["email"], "alice@example.com");
+    assert_eq!(body["user"]["emailVerified"], false);
+    let accepted: Option<String> =
+        sqlx::query_scalar("SELECT terms_accepted_at FROM users WHERE username = 'alice'")
+            .fetch_one(&app.state.db)
+            .await
+            .expect("terms acceptance");
+    assert!(accepted.is_some());
+
+    // Duplicate email, different case, is refused.
+    let error = call_register_full(
+        &app,
+        "203.0.113.14",
+        "bob",
+        TEST_PASSWORD,
+        Some("alice@example.com"),
+        true,
+    )
+    .await
+    .expect_err("duplicate email");
+    assert_eq!(error.into_response().status(), StatusCode::CONFLICT);
+
+    // Email stays optional.
+    let response = call_register_full(&app, "203.0.113.15", "bob", TEST_PASSWORD, None, true)
+        .await
+        .expect("register bob");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert!(body["user"]["email"].is_null());
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn email_change_and_verification_token_flow() {
+    let app = TestApp::with_offline_mail().await;
+    let user = insert_user(&app, "admin", TEST_PASSWORD).await;
+    // Changing the email needs a fresh identity confirmation.
+    let error = account::update_email(
+        State(app.state.clone()),
+        AuthUser(user.0.clone()),
+        ConnectInfo(peer()),
+        headers_for("203.0.113.19"),
+        ApiJson(account::EmailBody {
+            email: "Owner@Example.com".to_string(),
+        }),
+    )
+    .await
+    .expect_err("email change needs confirmation");
+    assert_eq!(error.into_response().status(), StatusCode::FORBIDDEN);
+
+    let updated = account::update_email(
+        State(app.state.clone()),
+        AuthUser(user.0.clone()),
+        ConnectInfo(peer()),
+        confirmed_headers(&app, &user.0.id, "203.0.113.20").await,
+        ApiJson(account::EmailBody {
+            email: "Owner@Example.com".to_string(),
+        }),
+    )
+    .await
+    .expect("update email")
+    .0;
+    assert_eq!(updated.email.as_deref(), Some("owner@example.com"));
+    assert!(!updated.email_verified);
+
+    // Changing the address starts a hashed verification token.
+    let rows: Vec<(String, String, Option<String>, String)> = sqlx::query_as(
+        "SELECT token_hash, kind, email, expires_at FROM auth_tokens WHERE user_id = ?",
+    )
+    .bind(&user.0.id)
+    .fetch_all(&app.state.db)
+    .await
+    .expect("tokens");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1, "verify_email");
+    assert_eq!(rows[0].2.as_deref(), Some("owner@example.com"));
+    assert_eq!(rows[0].0.len(), 64);
+    assert!(rows[0].0.chars().all(|c| c.is_ascii_hexdigit()));
+    assert!(rows[0].3 > now_iso());
+
+    let token = account::issue_token(
+        &app.state,
+        &user.0.id,
+        "verify_email",
+        "owner@example.com",
+        24,
+    )
+    .await
+    .expect("verification token");
+    let stored: String = sqlx::query_scalar(
+        "SELECT token_hash FROM auth_tokens WHERE user_id = ? AND kind = 'verify_email'",
+    )
+    .bind(&user.0.id)
+    .fetch_one(&app.state.db)
+    .await
+    .expect("stored token hash");
+    assert_ne!(stored, token);
+    assert!(!stored.contains(&token));
+
+    let response = account::verify_email(
+        State(app.state.clone()),
+        ConnectInfo(peer()),
+        headers_for("203.0.113.21"),
+        ApiJson(account::TokenBody {
+            token: token.clone(),
+        }),
+    )
+    .await
+    .expect("verify email")
+    .0;
+    assert_eq!(response["success"], true);
+    let verified = fetch_user(&app.state, &user.0.id)
+        .await
+        .expect("fetch user")
+        .expect("user exists");
+    assert!(verified.email_verified);
+
+    // The link works only once.
+    let error = account::verify_email(
+        State(app.state.clone()),
+        ConnectInfo(peer()),
+        headers_for("203.0.113.22"),
+        ApiJson(account::TokenBody { token }),
+    )
+    .await
+    .expect_err("used link");
+    assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
+
+    // Clearing the email removes the address and every pending link.
+    let _unused_verify = account::issue_token(
+        &app.state,
+        &user.0.id,
+        "verify_email",
+        "owner@example.com",
+        24,
+    )
+    .await
+    .expect("verification token");
+    let _unused_reset = account::issue_token(
+        &app.state,
+        &user.0.id,
+        "reset_password",
+        "owner@example.com",
+        1,
+    )
+    .await
+    .expect("reset token");
+    let cleared = account::update_email(
+        State(app.state.clone()),
+        AuthUser(verified),
+        ConnectInfo(peer()),
+        confirmed_headers(&app, &user.0.id, "203.0.113.20").await,
+        ApiJson(account::EmailBody {
+            email: String::new(),
+        }),
+    )
+    .await
+    .expect("clear email")
+    .0;
+    assert!(cleared.email.is_none());
+    assert!(!cleared.email_verified);
+    let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_tokens WHERE user_id = ?")
+        .bind(&user.0.id)
+        .fetch_one(&app.state.db)
+        .await
+        .expect("remaining tokens");
+    assert_eq!(remaining, 0);
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn password_reset_disabled_without_mail_and_reset_flow_replaces_sessions() {
+    let app = TestApp::new().await;
+    let error = auth::forgot_password(
+        State(app.state.clone()),
+        ConnectInfo(peer()),
+        headers_for("203.0.113.30"),
+        ApiJson(ForgotBody {
+            email: "admin@example.com".to_string(),
+        }),
+    )
+    .await
+    .expect_err("email off");
+    assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
+
+    // With mail configured, reset requests answer the same way for known and
+    // unknown addresses, and only known addresses get a token.
+    let mail_app = TestApp::with_offline_mail().await;
+    let mail_user = insert_user(&mail_app, "admin", TEST_PASSWORD).await;
+    sqlx::query("UPDATE users SET email = 'admin@example.com', email_verified = 1 WHERE id = ?")
+        .bind(&mail_user.0.id)
+        .execute(&mail_app.state.db)
+        .await
+        .expect("set email");
+    for (xff, address) in [
+        ("203.0.113.31", "Admin@Example.com"),
+        ("203.0.113.32", "nobody@example.com"),
+    ] {
+        let result = auth::forgot_password(
+            State(mail_app.state.clone()),
+            ConnectInfo(peer()),
+            headers_for(xff),
+            ApiJson(ForgotBody {
+                email: address.to_string(),
+            }),
+        )
+        .await
+        .expect("forgot response")
+        .0;
+        assert_eq!(result["success"], true);
+    }
+    let reset_tokens: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM auth_tokens WHERE user_id = ? AND kind = 'reset_password'",
+    )
+    .bind(&mail_user.0.id)
+    .fetch_one(&mail_app.state.db)
+    .await
+    .expect("reset token count");
+    assert_eq!(reset_tokens, 1);
+
+    // Unverified addresses never receive reset tokens, but the answer is the same.
+    let unverified = insert_user(&mail_app, "unverified", TEST_PASSWORD).await;
+    sqlx::query("UPDATE users SET email = 'unverified@example.com', email_verified = 0 WHERE id = ?")
+        .bind(&unverified.0.id)
+        .execute(&mail_app.state.db)
+        .await
+        .expect("set unverified email");
+    let result = auth::forgot_password(
+        State(mail_app.state.clone()),
+        ConnectInfo(peer()),
+        headers_for("203.0.113.33"),
+        ApiJson(ForgotBody {
+            email: "unverified@example.com".to_string(),
+        }),
+    )
+    .await
+    .expect("forgot response for unverified")
+    .0;
+    assert_eq!(result["success"], true);
+    let unverified_tokens: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM auth_tokens WHERE user_id = ? AND kind = 'reset_password'",
+    )
+    .bind(&unverified.0.id)
+    .fetch_one(&mail_app.state.db)
+    .await
+    .expect("unverified token count");
+    assert_eq!(unverified_tokens, 0);
+    mail_app.cleanup().await;
+
+    let admin = insert_user(&app, "admin", TEST_PASSWORD).await;
+    sqlx::query("UPDATE users SET email = 'admin@example.com', email_verified = 1 WHERE id = ?")
+        .bind(&admin.0.id)
+        .execute(&app.state.db)
+        .await
+        .expect("set email");
+    let old_api_token: String = sqlx::query_scalar("SELECT api_token FROM users WHERE id = ?")
+        .bind(&admin.0.id)
+        .fetch_one(&app.state.db)
+        .await
+        .expect("old api token");
+    let _old_session = crate::auth::create_session(
+        &app.state,
+        &admin.0.id,
+        Some("Old Browser"),
+        Some("203.0.113.33"),
+    )
+    .await
+    .expect("old session");
+    let token = account::issue_token(
+        &app.state,
+        &admin.0.id,
+        "reset_password",
+        "admin@example.com",
+        1,
+    )
+    .await
+    .expect("reset token");
+    let new_password = "new-password-456";
+    let response = auth::reset_password(
+        State(app.state.clone()),
+        ConnectInfo(peer()),
+        headers_for("203.0.113.34"),
+        ApiJson(ResetBody {
+            token: token.clone(),
+            password: new_password.to_string(),
+        }),
+    )
+    .await
+    .expect("reset password");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["success"], true);
+    let new_api_token: String = sqlx::query_scalar("SELECT api_token FROM users WHERE id = ?")
+        .bind(&admin.0.id)
+        .fetch_one(&app.state.db)
+        .await
+        .expect("new api token");
+    assert_ne!(new_api_token, old_api_token);
+
+    // A reset signs nobody in and ends the old session.
+    let sessions_after_reset: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE user_id = ?")
+            .bind(&admin.0.id)
+            .fetch_one(&app.state.db)
+            .await
+            .expect("session count after reset");
+    assert_eq!(sessions_after_reset, 0);
+
+    // The old password fails, and the new one signs in with one fresh session.
+    assert_eq!(
+        call_login(&app, "203.0.113.35", "admin", TEST_PASSWORD)
+            .await
+            .expect_err("old password")
+            .into_response()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let login = call_login(&app, "203.0.113.36", "admin", new_password)
+        .await
+        .expect("new password login");
+    assert_eq!(login.status(), StatusCode::OK);
+    let sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE user_id = ?")
+        .bind(&admin.0.id)
+        .fetch_one(&app.state.db)
+        .await
+        .expect("session count");
+    assert_eq!(sessions, 1);
+    let remaining_tokens: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM auth_tokens WHERE user_id = ?")
+            .bind(&admin.0.id)
+            .fetch_one(&app.state.db)
+            .await
+            .expect("remaining tokens");
+    assert_eq!(remaining_tokens, 0);
+
+    // The same link cannot be used again.
+    let error = auth::reset_password(
+        State(app.state.clone()),
+        ConnectInfo(peer()),
+        headers_for("203.0.113.37"),
+        ApiJson(ResetBody {
+            token,
+            password: "another-password-789".to_string(),
+        }),
+    )
+    .await
+    .expect_err("used reset link");
+    assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn admin_edits_legal_pages_and_blank_restores_defaults() {
+    let app = TestApp::new().await;
+    let admin = insert_user(&app, "admin", TEST_PASSWORD).await;
+    let settings = admin::update_server_settings(
+        State(app.state.clone()),
+        AdminUser(admin.0.clone()),
+        ApiJson(UpdateServerBody {
+            instance_name: None,
+            registration_enabled: None,
+            default_quota_bytes: None,
+            clear_default_quota: false,
+            require_admin_2fa: None,
+            operator_name: Some("Acme Hosting".to_string()),
+            contact_email: Some("Help@Acme.Example".to_string()),
+            terms_text: Some("Short custom terms.".to_string()),
+            privacy_text: Some(String::new()),
+        }),
+    )
+    .await
+    .expect("update legal")
+    .0;
+    assert_eq!(settings.operator_name, "Acme Hosting");
+    assert_eq!(settings.contact_email.as_deref(), Some("help@acme.example"));
+    assert_eq!(settings.terms_text, "Short custom terms.");
+    assert_eq!(settings.privacy_text, "");
+    assert!(settings.legal_updated_at.is_some());
+    assert!(!settings.email_enabled);
+
+    let info = legal::get_legal(State(app.state.clone()))
+        .await
+        .expect("legal info")
+        .0;
+    assert_eq!(info.operator_name, "Acme Hosting");
+    assert_eq!(info.terms_text, "Short custom terms.");
+    assert!(info.privacy_text.contains("Acme Hosting"), "{}", info.privacy_text);
+    assert!(info.privacy_text.contains("help@acme.example"), "{}", info.privacy_text);
+    assert_eq!(info.updated_at, settings.legal_updated_at);
+
+    // A bad contact email is refused and the saved value stays.
+    let error = admin::update_server_settings(
+        State(app.state.clone()),
+        AdminUser(admin.0.clone()),
+        ApiJson(UpdateServerBody {
+            instance_name: None,
+            registration_enabled: None,
+            default_quota_bytes: None,
+            clear_default_quota: false,
+            require_admin_2fa: None,
+            operator_name: None,
+            contact_email: Some("bad".to_string()),
+            terms_text: Some("Never saved".to_string()),
+            privacy_text: None,
+        }),
+    )
+    .await
+    .expect_err("invalid contact email");
+    assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
+    let after = legal::get_legal(State(app.state.clone()))
+        .await
+        .expect("legal info")
+        .0;
+    assert_eq!(after.contact_email.as_deref(), Some("help@acme.example"));
+    assert_eq!(after.terms_text, "Short custom terms.");
+
+    // Blank values clear the settings and bring back the built-in templates.
+    let reset = admin::update_server_settings(
+        State(app.state.clone()),
+        AdminUser(admin.0.clone()),
+        ApiJson(UpdateServerBody {
+            instance_name: None,
+            registration_enabled: None,
+            default_quota_bytes: None,
+            clear_default_quota: false,
+            require_admin_2fa: None,
+            operator_name: Some(String::new()),
+            contact_email: Some(String::new()),
+            terms_text: Some(String::new()),
+            privacy_text: Some(String::new()),
+        }),
+    )
+    .await
+    .expect("reset legal")
+    .0;
+    assert_eq!(reset.operator_name, "");
+    assert!(reset.contact_email.is_none());
+    assert_eq!(reset.terms_text, "");
+    assert_eq!(reset.privacy_text, "");
+    let defaults = legal::get_legal(State(app.state.clone()))
+        .await
+        .expect("legal info")
+        .0;
+    assert_eq!(defaults.operator_name, "Swoopd");
+    assert!(defaults.contact_email.is_none());
+    assert!(defaults.terms_text.contains("Swoopd"), "{}", defaults.terms_text);
+    assert!(defaults.privacy_text.contains("privacy"), "{}", defaults.privacy_text);
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn account_export_and_delete_need_confirmation_and_keep_last_admin() {
+    let app = TestApp::new().await;
+    let admin = insert_user(&app, "admin", TEST_PASSWORD).await;
+    let member = make_member(&app, "member", TEST_PASSWORD).await;
+
+    // Attach a stored file and a personal event to the member.
+    let file_name = "memberfile1.png";
+    sqlx::query(
+        "INSERT INTO files (id, user_id, folder_id, name, original_name, extension, mime, size, created_at) \
+         VALUES ('f_export', ?, NULL, ?, 'hello.txt', 'txt', 'text/plain', 12, ?)",
+    )
+    .bind(&member.0.id)
+    .bind(file_name)
+    .bind(now_iso())
+    .execute(&app.state.db)
+    .await
+    .expect("insert file");
+    let file_path = app.state.config.uploads_dir.join(file_name);
+    std::fs::write(&file_path, b"hello world!").expect("write upload");
+    crate::events::record(
+        &app.state.db,
+        Some((&member.0.id, &member.0.username)),
+        "test",
+        "Personal event",
+    )
+    .await;
+
+    // Account export needs a fresh confirmation.
+    let error = account::export_account(
+        State(app.state.clone()),
+        AuthUser(member.0.clone()),
+        HeaderMap::new(),
+    )
+    .await
+    .expect_err("export needs confirmation");
+    let response = error.into_response();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(body_string(response).await.contains("\"code\":2002"));
+
+    let response = account::export_account(
+        State(app.state.clone()),
+        AuthUser(member.0.clone()),
+        confirm_headers(&app, &member.0.id).await,
+    )
+    .await
+    .expect("export account");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(header_text(&response, header::CONTENT_DISPOSITION).ends_with(".tar\""));
+    let bytes = to_bytes(response.into_body(), 2 * 1024 * 1024)
+        .await
+        .expect("read archive");
+    let archive = String::from_utf8_lossy(&bytes);
+    assert!(archive.contains("account.json"), "archive lacks account.json");
+    assert!(archive.contains("member"), "archive lacks the username");
+    assert!(archive.contains("hello.txt"), "archive lacks the file record");
+    assert!(archive.contains("memberfile1.png"), "archive lacks the stored file");
+    assert!(archive.contains("hello world!"), "archive lacks file content");
+
+    // Deletion needs the right word and a fresh confirmation.
+    let error = account::delete_account(
+        State(app.state.clone()),
+        AuthUser(member.0.clone()),
+        confirm_headers(&app, &member.0.id).await,
+        ApiJson(account::DeleteAccountBody {
+            confirm: "delete".to_string(),
+        }),
+    )
+    .await
+    .expect_err("wrong confirmation word");
+    assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
+    let error = account::delete_account(
+        State(app.state.clone()),
+        AuthUser(member.0.clone()),
+        HeaderMap::new(),
+        ApiJson(account::DeleteAccountBody {
+            confirm: "DELETE".to_string(),
+        }),
+    )
+    .await
+    .expect_err("delete needs confirmation");
+    assert_eq!(error.into_response().status(), StatusCode::FORBIDDEN);
+
+    let _ = account::issue_token(
+        &app.state,
+        &member.0.id,
+        "reset_password",
+        "member@example.com",
+        1,
+    )
+    .await
+    .expect("token before delete");
+    let response = account::delete_account(
+        State(app.state.clone()),
+        AuthUser(member.0.clone()),
+        confirm_headers(&app, &member.0.id).await,
+        ApiJson(account::DeleteAccountBody {
+            confirm: "DELETE".to_string(),
+        }),
+    )
+    .await
+    .expect("delete account");
+    assert_eq!(response.status(), StatusCode::OK);
+    let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE id = ?")
+        .bind(&member.0.id)
+        .fetch_one(&app.state.db)
+        .await
+        .expect("user count");
+    assert_eq!(users, 0);
+    assert!(!file_path.exists(), "deleted account left its upload on disk");
+    let tokens: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_tokens WHERE user_id = ?")
+        .bind(&member.0.id)
+        .fetch_one(&app.state.db)
+        .await
+        .expect("token count");
+    assert_eq!(tokens, 0);
+    let linked_events: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM events WHERE summary = 'Personal event' AND user_id IS NOT NULL",
+    )
+    .fetch_one(&app.state.db)
+    .await
+    .expect("event count");
+    assert_eq!(linked_events, 0);
+    let kept_events: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE summary = 'Personal event'")
+            .fetch_one(&app.state.db)
+            .await
+            .expect("event count");
+    assert_eq!(kept_events, 1);
+
+    // The last admin cannot delete itself, even with a valid confirmation.
+    let error = account::delete_account(
+        State(app.state.clone()),
+        AuthUser(admin.0.clone()),
+        confirm_headers(&app, &admin.0.id).await,
+        ApiJson(account::DeleteAccountBody {
+            confirm: "DELETE".to_string(),
+        }),
+    )
+    .await
+    .expect_err("last admin");
+    let response = error.into_response();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(body_string(response).await.to_lowercase().contains("last admin"));
+    let admins: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE role = 'admin'")
+        .fetch_one(&app.state.db)
+        .await
+        .expect("admin count");
+    assert_eq!(admins, 1);
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn custom_domain_starts_unverified_and_needs_dns_check() {
+    let app = TestApp::new().await;
+    let user = insert_user(&app, "admin", TEST_PASSWORD).await;
+    let added = bio::add_domain(
+        State(app.state.clone()),
+        AuthUser(user.0.clone()),
+        headers_for("203.0.113.60"),
+        ApiJson(DomainBody {
+            hostname: "Links.Example.com".to_string(),
+        }),
+    )
+    .await
+    .expect("add domain")
+    .0;
+    assert_eq!(added.domains.len(), 1);
+    let domain = &added.domains[0];
+    assert_eq!(domain.hostname, "links.example.com");
+    assert!(!domain.verified);
+    assert!(domain.verified_at.is_none());
+    assert_eq!(domain.verification_token.len(), 32);
+    let domain_id = domain.id.clone();
+
+    // Unverified domains get no certificate and serve no page.
+    assert_eq!(
+        status_of(
+            bio::domain_check(
+                State(app.state.clone()),
+                Query(DomainCheckQuery {
+                    domain: Some("links.example.com".to_string()),
+                }),
+            )
+            .await
+        ),
+        StatusCode::NOT_FOUND
+    );
+    let mut host_headers = HeaderMap::new();
+    host_headers.insert(header::HOST, HeaderValue::from_static("links.example.com"));
+    assert_eq!(
+        status_of(bio::resolve_domain(State(app.state.clone()), host_headers.clone()).await),
+        StatusCode::NOT_FOUND
+    );
+
+    // An unverified claim can be taken over by another account.
+    let other = insert_user(&app, "other", TEST_PASSWORD).await;
+    let _first_claim = bio::add_domain(
+        State(app.state.clone()),
+        AuthUser(other.0.clone()),
+        headers_for("203.0.113.62"),
+        ApiJson(DomainBody {
+            hostname: "squat.example.com".to_string(),
+        }),
+    )
+    .await
+    .expect("first claim");
+    let takeover = bio::add_domain(
+        State(app.state.clone()),
+        AuthUser(user.0.clone()),
+        headers_for("203.0.113.63"),
+        ApiJson(DomainBody {
+            hostname: "squat.example.com".to_string(),
+        }),
+    )
+    .await
+    .expect("take over unverified claim")
+    .0;
+    let taken = takeover
+        .domains
+        .iter()
+        .find(|item| item.hostname == "squat.example.com")
+        .expect("takeover domain");
+    assert!(!taken.verified);
+
+    // Verification fails cleanly when no DNS resolver is available.
+    let error = match bio::verify_domain(
+        State(app.state.clone()),
+        AuthUser(user.0.clone()),
+        ConnectInfo(peer()),
+        headers_for("203.0.113.61"),
+        Path(domain_id.clone()),
+    )
+    .await
+    {
+        Ok(_) => panic!("dns lookup should fail without resolvers"),
+        Err(error) => error,
+    };
+    assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
+    let verified_at: Option<String> =
+        sqlx::query_scalar("SELECT verified_at FROM bio_domains WHERE id = ?")
+            .bind(&domain_id)
+            .fetch_one(&app.state.db)
+            .await
+            .expect("domain row");
+    assert!(verified_at.is_none());
+
+    // After DNS verification, the domain is allowed and resolves to the bio page.
+    sqlx::query("UPDATE bio_domains SET verified_at = ? WHERE id = ?")
+        .bind(now_iso())
+        .bind(&domain_id)
+        .execute(&app.state.db)
+        .await
+        .expect("mark verified");
+    let allowed = bio::domain_check(
+        State(app.state.clone()),
+        Query(DomainCheckQuery {
+            domain: Some("links.example.com".to_string()),
+        }),
+    )
+    .await
+    .expect("verified domain allowed")
+    .0;
+    assert_eq!(allowed["allowed"], true);
+    assert_eq!(
+        status_of(
+            bio::domain_check(
+                State(app.state.clone()),
+                Query(DomainCheckQuery {
+                    domain: Some("other.example.com".to_string()),
+                }),
+            )
+            .await
+        ),
+        StatusCode::NOT_FOUND
+    );
+    let resolved = bio::resolve_domain(State(app.state.clone()), host_headers)
+        .await
+        .expect("verified domain resolves");
+    assert_eq!(resolved.0.slug, "admin");
+
+    // A verified domain stays with its owner.
+    assert_eq!(
+        status_of(
+            bio::add_domain(
+                State(app.state.clone()),
+                AuthUser(other.0.clone()),
+                headers_for("203.0.113.64"),
+                ApiJson(DomainBody {
+                    hostname: "links.example.com".to_string(),
+                }),
+            )
+            .await
+        ),
+        StatusCode::CONFLICT
+    );
     app.cleanup().await;
 }

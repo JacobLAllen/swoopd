@@ -276,6 +276,56 @@ const COMMON_PASSWORDS: &[&str] = &[
 /// Minimum password length for every account on the hosted edition.
 pub const MIN_PASSWORD_LEN: usize = 10;
 
+/// Trim and lowercase an email address, and check its shape. The service only
+/// sends transactional mail, so a simple, strict check is enough.
+pub fn normalize_email(raw: &str) -> AppResult<String> {
+    let invalid = || AppError::bad_request("Enter a valid email address, like you@example.com.");
+    let email = raw.trim().to_ascii_lowercase();
+    if email.is_empty()
+        || email.len() > 254
+        || email
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(invalid());
+    }
+    let Some((local, domain)) = email.rsplit_once('@') else {
+        return Err(invalid());
+    };
+    if local.is_empty()
+        || local.len() > 64
+        || local.starts_with('.')
+        || local.ends_with('.')
+        || local.contains("..")
+        || !local
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-'))
+    {
+        return Err(invalid());
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    if labels.len() < 2 {
+        return Err(invalid());
+    }
+    for label in &labels {
+        if label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        {
+            return Err(invalid());
+        }
+    }
+    let tld = labels.last().copied().unwrap_or("");
+    if tld.len() < 2 || !tld.chars().all(|c| c.is_ascii_lowercase()) {
+        return Err(invalid());
+    }
+    Ok(email)
+}
+
 pub fn validate_password(password: &str) -> AppResult<()> {
     if password.chars().count() < MIN_PASSWORD_LEN {
         return Err(AppError::bad_request(format!(

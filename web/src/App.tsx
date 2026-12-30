@@ -10,6 +10,10 @@ import { BioPage, BioSlugRoute } from './pages/BioPage';
 import { LoginPage } from './pages/LoginPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { SetupPage } from './pages/SetupPage';
+import { ForgotPage } from './pages/ForgotPage';
+import { ResetPage } from './pages/ResetPage';
+import { VerifyEmailPage } from './pages/VerifyEmailPage';
+import { LegalPage } from './pages/LegalPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { DashboardLayout } from './pages/dashboard/DashboardLayout';
 import { OverviewPage } from './pages/dashboard/OverviewPage';
@@ -126,6 +130,12 @@ export function App() {
       <Route path="/login" element={<LoginRoute />} />
       <Route path="/register" element={<RegisterRoute />} />
       <Route path="/setup" element={<SetupRoute />} />
+      <Route path="/forgot" element={<ForgotPage />} />
+      <Route path="/reset" element={<ResetPage />} />
+      <Route path="/verify-email" element={<VerifyEmailPage />} />
+      <Route path="/terms" element={<LegalPage kind="terms" />} />
+      <Route path="/privacy" element={<LegalPage kind="privacy" />} />
+      <Route path="/contact" element={<LegalPage kind="contact" />} />
       <Route
         path="/dashboard"
         element={

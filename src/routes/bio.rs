@@ -5,14 +5,15 @@ use crate::http_util::{stream_file, ApiJson};
 use crate::models::UserDto;
 use crate::state::AppState;
 use crate::util::{
-    is_safe_color, new_entity_id, now_iso, random_lower, remove_file_if_exists, slugify,
+    is_safe_color, new_entity_id, now_iso, random_hex, random_lower, remove_file_if_exists, slugify,
 };
-use axum::extract::{Multipart, Path, State};
+use axum::extract::{ConnectInfo, Multipart, Path, Query, State};
 use axum::http::{header, HeaderMap, Method};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
+use std::net::SocketAddr;
 
 const MAX_LINKS: usize = 40;
 const MAX_DOMAINS: i64 = 5;
@@ -138,6 +139,11 @@ pub struct BioLinkEditor {
 pub struct BioDomainDto {
     pub id: String,
     pub hostname: String,
+    /// Value the owner puts in a TXT record at `_swoopd.<hostname>` as
+    /// `swoopd-verify=<token>`. Only shown to the owner.
+    pub verification_token: String,
+    pub verified: bool,
+    pub verified_at: Option<String>,
     pub created_at: String,
     pub last_seen_at: Option<String>,
 }
@@ -292,8 +298,9 @@ async fn fetch_links(state: &AppState, user_id: &str, only_enabled: bool) -> App
 
 async fn fetch_domains(state: &AppState, user_id: &str) -> AppResult<Vec<BioDomainDto>> {
     let domains: Vec<BioDomainDto> = sqlx::query_as(
-        "SELECT id, hostname, created_at, last_seen_at FROM bio_domains \
-         WHERE user_id = ? ORDER BY created_at ASC",
+        "SELECT id, hostname, COALESCE(verification_token, '') AS verification_token, \
+         (verified_at IS NOT NULL) AS verified, verified_at, created_at, last_seen_at \
+         FROM bio_domains WHERE user_id = ? ORDER BY created_at ASC",
     )
     .bind(user_id)
     .fetch_all(&state.db)
@@ -928,22 +935,40 @@ pub async fn add_domain(
             "You can connect up to {MAX_DOMAINS} domains."
         )));
     }
-    let taken: Option<String> =
-        sqlx::query_scalar("SELECT user_id FROM bio_domains WHERE hostname = ? COLLATE NOCASE")
-            .bind(&hostname)
-            .fetch_optional(&state.db)
-            .await?;
-    if taken.is_some() {
-        return Err(AppError::conflict(
-            "That domain is already connected to a bio page.",
-        ));
+    let taken: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT user_id, verified_at FROM bio_domains WHERE hostname = ? COLLATE NOCASE",
+    )
+    .bind(&hostname)
+    .fetch_optional(&state.db)
+    .await?;
+    if let Some((owner_id, verified_at)) = taken {
+        if owner_id == user.id {
+            return Err(AppError::conflict(
+                "That domain is already connected to your bio page.",
+            ));
+        }
+        // An unverified claim blocks nobody: whoever proves DNS control can
+        // take it over, so a domain cannot be squatted before verification.
+        if verified_at.is_some() {
+            return Err(AppError::conflict(
+                "That domain is already connected to a bio page.",
+            ));
+        }
+        sqlx::query(
+            "DELETE FROM bio_domains WHERE hostname = ? COLLATE NOCASE AND verified_at IS NULL",
+        )
+        .bind(&hostname)
+        .execute(&state.db)
+        .await?;
     }
     let result = sqlx::query(
-        "INSERT INTO bio_domains (id, user_id, hostname, created_at) VALUES (?, ?, ?, ?)",
+        "INSERT INTO bio_domains (id, user_id, hostname, verification_token, created_at) \
+         VALUES (?, ?, ?, ?, ?)",
     )
     .bind(new_entity_id("bd"))
     .bind(&user.id)
     .bind(&hostname)
+    .bind(random_hex(16))
     .bind(now_iso())
     .execute(&state.db)
     .await;
@@ -959,10 +984,82 @@ pub async fn add_domain(
         &state.db,
         Some((&user.id, &user.username)),
         "domain",
-        &format!("Connected the domain {hostname}."),
+        &format!("Connected the domain {hostname}. It is waiting for DNS verification."),
     )
     .await;
     let base = crate::http_util::base_url(&headers, &state.config);
+    Ok(Json(build_editor(&state, &user, &base).await?))
+}
+
+/// Check the `_swoopd.<hostname>` TXT record and mark the domain verified.
+pub async fn verify_domain(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> AppResult<Json<BioEditor>> {
+    state.check_limit(&state.domain_verify_limiter, &headers, peer)?;
+    let row: Option<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT hostname, COALESCE(verification_token, ''), verified_at FROM bio_domains \
+         WHERE id = ? AND user_id = ?",
+    )
+    .bind(&id)
+    .bind(&user.id)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some((hostname, mut token, verified_at)) = row else {
+        return Err(AppError::not_found("Domain not found."));
+    };
+    let base = crate::http_util::base_url(&headers, &state.config);
+    if verified_at.is_some() {
+        return Ok(Json(build_editor(&state, &user, &base).await?));
+    }
+    if token.is_empty() {
+        token = random_hex(16);
+        sqlx::query("UPDATE bio_domains SET verification_token = ? WHERE id = ? AND user_id = ?")
+            .bind(&token)
+            .bind(&id)
+            .bind(&user.id)
+            .execute(&state.db)
+            .await?;
+        return Err(AppError::bad_request(
+            "A new verification code was created. Add the TXT record shown in the editor, then verify again.",
+        ));
+    }
+    let record_name = format!("_swoopd.{hostname}");
+    let expected = format!("swoopd-verify={token}");
+    let records = crate::dns::lookup_txt(&state.config.dns_resolvers, &record_name)
+        .await
+        .map_err(|error| {
+            tracing::warn!(domain = %hostname, %error, "DNS verification lookup failed");
+            AppError::bad_request(
+                "We could not look up the DNS record right now. Wait a moment and try again.",
+            )
+        })?;
+    if !records.iter().any(|value| value.trim() == expected) {
+        return Err(AppError::bad_request(format!(
+            "No matching TXT record was found at {record_name}. Add the record, wait for DNS to update, then try again."
+        )));
+    }
+    let now = now_iso();
+    let updated = sqlx::query(
+        "UPDATE bio_domains SET verified_at = ? WHERE id = ? AND user_id = ? AND verified_at IS NULL",
+    )
+    .bind(&now)
+    .bind(&id)
+    .bind(&user.id)
+    .execute(&state.db)
+    .await?;
+    if updated.rows_affected() > 0 {
+        events::record(
+            &state.db,
+            Some((&user.id, &user.username)),
+            "domain",
+            &format!("Verified the domain {hostname}."),
+        )
+        .await;
+    }
     Ok(Json(build_editor(&state, &user, &base).await?))
 }
 
@@ -999,6 +1096,34 @@ pub async fn delete_domain(
 
 /* -------------------------------------------------------------- public -- */
 
+#[derive(Deserialize)]
+pub struct DomainCheckQuery {
+    pub domain: Option<String>,
+}
+
+/// Answer Caddy's on-demand TLS `ask` request: only verified custom domains
+/// may get a certificate. Any other value gets 404, so Caddy refuses it.
+pub async fn domain_check(
+    State(state): State<AppState>,
+    Query(query): Query<DomainCheckQuery>,
+) -> AppResult<Json<serde_json::Value>> {
+    let host = query
+        .domain
+        .as_deref()
+        .and_then(|raw| normalize_hostname(raw).ok())
+        .ok_or_else(|| AppError::not_found("Domain is not connected."))?;
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM bio_domains WHERE hostname = ? COLLATE NOCASE AND verified_at IS NOT NULL",
+    )
+    .bind(&host)
+    .fetch_optional(&state.db)
+    .await?;
+    if found.is_none() {
+        return Err(AppError::not_found("Domain is not connected."));
+    }
+    Ok(Json(serde_json::json!({ "allowed": true })))
+}
+
 pub async fn public_bio(
     State(state): State<AppState>,
     Path(slug): Path<String>,
@@ -1017,7 +1142,7 @@ pub async fn resolve_domain(
         .ok_or_else(|| AppError::not_found("No bio page is connected to this address."))?;
     let user_id: Option<String> = sqlx::query_scalar(
         "SELECT b.user_id FROM bio_domains d JOIN bio_pages b ON b.user_id = d.user_id \
-         WHERE d.hostname = ? COLLATE NOCASE",
+         WHERE d.hostname = ? COLLATE NOCASE AND d.verified_at IS NOT NULL",
     )
     .bind(&host)
     .fetch_optional(&state.db)

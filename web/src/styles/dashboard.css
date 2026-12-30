@@ -2829,3 +2829,221 @@
     justify-content: center;
   }
 }
+
+/* -------------------------------------------------- verify email banner -- */
+
+.verify-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  margin-bottom: 18px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--warn-bg);
+  border: 1px solid color-mix(in srgb, var(--warn) 38%, transparent);
+  color: var(--ink);
+  font-size: 13.5px;
+}
+
+.verify-banner > svg {
+  flex: none;
+  color: var(--warn);
+}
+
+.verify-banner-text {
+  flex: 1 1 220px;
+  min-width: 0;
+  line-height: 1.45;
+}
+
+.verify-banner-text strong {
+  overflow-wrap: anywhere;
+}
+
+.verify-banner-error {
+  margin-top: 4px;
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.verify-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* ---------------------------------------------- email and account panels -- */
+
+.settings-panel > .hint {
+  margin-bottom: 12px;
+}
+
+.email-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--field);
+  border: 1px solid var(--line);
+  font-size: 13.5px;
+}
+
+.email-status strong {
+  overflow-wrap: anywhere;
+}
+
+.legal-warning {
+  margin-bottom: 2px;
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.settings-actions .hint a {
+  color: var(--ember-text);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.settings-actions .hint a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.account-actions {
+  display: grid;
+  gap: 10px;
+}
+
+.account-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 12px 14px;
+  border-radius: 13px;
+  background: var(--field);
+  border: 1px solid var(--line);
+}
+
+.account-action > div {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.account-action h3 {
+  margin: 0 0 3px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.account-action .btn {
+  flex: none;
+}
+
+.account-action-danger {
+  border-color: var(--danger-line);
+}
+
+.settings-panel .optional {
+  font-weight: 500;
+  color: var(--muted);
+}
+
+/* ----------------------------------------------------- bio domain verify -- */
+
+.bio-domain-item {
+  display: grid;
+  gap: 8px;
+}
+
+.bio-domain-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.bio-domain-meta .badge {
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.bio-domain-text .bio-domain-meta .badge-ok {
+  color: var(--ok);
+  font-size: 11px;
+}
+
+.bio-domain-text .bio-domain-meta .badge-warn {
+  color: var(--warn);
+  font-size: 11px;
+}
+
+.bio-domain-row .btn-sm {
+  flex: none;
+}
+
+.bio-domain-dns {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 13px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+
+.bio-domain-dns p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.bio-domain-dns strong {
+  color: var(--ink-2);
+}
+
+.bio-domain-record {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 6px 6px 10px;
+  border-radius: 9px;
+  background: var(--field);
+  border: 1px solid var(--line);
+}
+
+.bio-dns-label {
+  flex: none;
+  width: 42px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.bio-domain-record code {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+@media (max-width: 560px) {
+  .account-action .btn {
+    width: 100%;
+    justify-content: center;
+  }
+}

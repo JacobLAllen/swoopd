@@ -1049,6 +1049,9 @@ export function LandingPage() {
               </a>
             ))}
             <Link to={primaryCta.to}>{primaryCta.label}</Link>
+            <Link to="/terms">Terms</Link>
+            <Link to="/privacy">Privacy</Link>
+            <Link to="/contact">Contact</Link>
           </nav>
           <p className="site-foot-version">
             <Terminal size={14} aria-hidden="true" /> Swoopd v{version}

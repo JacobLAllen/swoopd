@@ -1,9 +1,11 @@
 mod auth;
 mod config;
 mod db;
+mod dns;
 mod error;
 mod events;
 mod http_util;
+mod mail;
 mod models;
 mod ratelimit;
 mod routes;

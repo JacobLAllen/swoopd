@@ -10,14 +10,16 @@ Swoopd is one Rust binary and one Docker container. It serves the REST API, publ
 - **Sharing**: clean `/u/{name}` links, raw downloads (`?download=1`), expiry dates, view limits, password protection with unlock pages
 - **Short links**: `/go/{code}` redirects with custom codes, click counts, click limits, expiry, passwords, and pause/enable
 - **Bio pages**: a link-in-bio page at `/bio/{slug}` with avatar, typing line, badges, links, social icons, gradients, background images, colors, fonts, motion effects, view and click counts
-- **Custom domains**: connect up to five domains per account; each connected hostname opens that user's bio page at its root
+- **Custom domains**: connect up to five domains per account; each domain must pass a DNS TXT ownership check, then opens that user's bio page at its root over HTTPS
 - **Organize**: color-coded folders, tags, search, filters, sorting, grid and list views, and bulk actions (delete, move, tag, untag)
-- **Accounts**: three-step first-run setup wizard, Argon2 password hashing, admin and member roles, per-user storage quotas, optional open registration, invite codes, and an optional default quota for new accounts
-- **Security**: optional two-factor login (TOTP authenticator apps) with one-time recovery codes, active session list with per-session sign-out, a 10-character password policy that blocks common and username-based passwords, fresh password and 2FA checks before sensitive actions, CSRF origin checks, strict security headers, sandboxed SVG and PDF responses, and security audit events
+- **Accounts**: three-step first-run setup wizard, Argon2 password hashing, admin and member roles, per-user storage quotas, optional email at sign-up, optional open registration, invite codes, and an optional default quota for new accounts
+- **Email and account tools**: optional SMTP email for verification links and password resets, change or remove your email in Settings, download your account data as a `.tar` archive, and delete your account with a fresh password check
+- **Legal pages**: public Terms, Privacy, and contact pages; admins edit the operator name, contact email, and text in Settings, and built-in templates describe how Swoopd works; new accounts must accept the terms at sign-up
+- **Security**: optional two-factor login (TOTP authenticator apps) with one-time recovery codes, active session list with per-session sign-out, a 10-character password policy that blocks common and username-based passwords, fresh password and 2FA checks before sensitive actions, hashed one-time email links, CSRF origin checks, strict security headers, sandboxed SVG and PDF responses, and security audit events
 - **API**: personal bearer tokens, upload headers for passwords, expiry, view limits, folders, and `no-json` output, ready-to-import ShareX `.sxcu` config
 - **Dashboard**: overview charts, storage breakdown, light/dark/system themes, responsive layout
 - **Backups**: export the whole data folder as one `.tar` archive and restore it from the Settings or System page
-- **Operations**: background cleanup of expired files, links, sessions, and invites; a global per-IP request limit of 600 per minute; per-IP and per-account limits on login, identity confirmation, registration, setup, upload, unlock, and password changes; an admin System page with server status and an activity log; zero external services; one volume to back up
+- **Operations**: background cleanup of expired files, links, sessions, and invites; a global per-IP request limit of 600 per minute; per-IP and per-account limits on login, identity confirmation, registration, setup, upload, unlock, password changes, email changes, password reset links, and domain checks; an admin System page with server status and an activity log; zero external services; one volume to back up
 
 ## Quick start
 
@@ -39,7 +41,7 @@ The installer uses Docker when the Docker daemon answers and runs `docker compos
 
 Options: `--docker` or `--native` force a mode, `--port <port>` and `--data-dir <dir>` change the defaults (PowerShell: `-Mode`, `-Port`, `-DataDir`). Environment variables such as `PUBLIC_URL` and `MAX_UPLOAD_MB` are passed through.
 
-Open <http://localhost:3000> on a new install. The first-run setup wizard runs three steps: name the instance, create the admin account with a password strength meter, and choose whether open registration is on. The setup wizard turns open registration on by default for a hosted server, so visitors can create their own accounts from the landing page. The server log also prints the setup address on first start.
+Open <http://localhost:3000> on a new install. The first-run setup wizard runs three steps: name the instance, create the admin account with a password strength meter, and choose whether open registration is on. The setup wizard turns open registration on by default for a hosted server, so visitors can create their own accounts from the landing page. Step 3 also asks for a contact email for the legal and contact pages. The server log also prints the setup address on first start.
 
 ### Docker Compose
 
@@ -91,7 +93,7 @@ curl -fsSL https://raw.githubusercontent.com/JacobLAllen/swoopd/main/scripts/vps
 sudo bash /tmp/swoopd-install.sh
 ```
 
-The installer asks for the domain name, instance name, admin account, open sign-up choice, and optional off-site backup settings. It installs Docker when needed, downloads the Swoopd files, writes `/opt/swoopd/.env`, starts Swoopd and Caddy, waits for the health check, creates the admin account, and sets up the nightly backup job. Run it again to update an existing install: it keeps `.env` and the data volume, and rebuilds the backup helper when backups are set up.
+The installer asks for the domain name, instance name, admin account, open sign-up choice, contact email, optional outbound email (SMTP), and optional off-site backup settings. It installs Docker when needed, downloads the Swoopd files, writes `/opt/swoopd/.env`, starts Swoopd and Caddy, waits for the health check, creates the admin account, and sets up the nightly backup job. Run it again to update an existing install: it takes a fresh off-site backup first when backups are configured (and stops before changing files if that backup fails), keeps `.env` and the data volume, and rebuilds the backup helper when backups are set up.
 
 The command above assumes the repository is `JacobLAllen/swoopd`, the branch is `main`, and this script is at `scripts/vps-install.sh`. For another repository, branch, or folder layout, change the raw URL and pass `SWOOPD_REPO=owner/repo` and `SWOOPD_REF=<branch>` (the script finds the app files at the root of the archive or in a `swoopd/` folder). `sudo bash scripts/vps-install.sh` also works from a checkout, and `--dry-run` asks the questions and shows each step (writing a preview under `/tmp/swoopd-dry-run`) without changing the server.
 
@@ -105,13 +107,13 @@ cp .env.production.example .env
 chmod 600 .env
 ```
 
-Edit `.env`: set `SWOOPD_DOMAIN` (for example `files.example.com`) and `PUBLIC_URL` (for example `https://files.example.com`), and add the backup bucket and keys. Keep `TRUSTED_PROXIES` as given: it trusts Caddy on the Docker network and proxies on this host. Then start the stack:
+Edit `.env`: set `SWOOPD_DOMAIN` (for example `files.example.com`) and `PUBLIC_URL` (for example `https://files.example.com`), add the backup bucket and keys, and set the `SMTP_*` and `MAIL_FROM` values if you want email (see [Email, legal pages, and account tools](#email-legal-pages-and-account-tools)). Keep `TRUSTED_PROXIES` as given: it trusts Caddy on the Docker network and proxies on this host. Then start the stack:
 
 ```bash
 docker compose --profile https up -d --build
 ```
 
-`--profile https` starts Caddy on ports 80 and 443. It redirects HTTP to HTTPS and keeps certificates in the `caddy_data` volume. Swoopd stays on `127.0.0.1:3000` for local checks. Open `https://files.example.com/setup` to create the admin account. After setup, turn on two-factor authentication for the admin account under **Settings → Two-factor authentication**, and decide whether to keep open registration or use invite codes under **Users → Invite codes**.
+`--profile https` starts Caddy on ports 80 and 443. It redirects HTTP to HTTPS and keeps certificates in the `caddy_data` volume. The included `caddy/Caddyfile` also gets certificates on demand for custom bio domains that users verify with a DNS TXT record. Swoopd stays on `127.0.0.1:3000` for local checks. Open `https://files.example.com/setup` to create the admin account. After setup, turn on two-factor authentication for the admin account under **Settings → Two-factor authentication**, and decide whether to keep open registration or use invite codes under **Users → Invite codes**.
 
 ### Nightly off-site backups
 
@@ -151,6 +153,24 @@ docker compose --profile https up -d --build
 
 The restore needs free space in the volume for the whole backup while it copies. Backups need room for one database copy in `/data/tmp`.
 
+### Email, legal pages, and account tools
+
+Email is optional. When `SMTP_URL` is empty, verification and password reset links are off and the sign-in page hides **Forgot password?**; admins still reset passwords and two-factor login in **Users**.
+
+To turn email on, set these values in `.env` and restart (`docker compose --profile https up -d`):
+
+- `SMTP_URL`: `smtps://smtp.example.com:465` (TLS) or `smtp://smtp.example.com:587` (STARTTLS is required; unencrypted SMTP is refused). Put no credentials, path, or query in the URL.
+- `SMTP_USERNAME` and `SMTP_PASSWORD`: set both together, or leave both empty when the relay needs no login.
+- `MAIL_FROM`: sender address, for example `Swoopd <noreply@files.example.com>`.
+- `PUBLIC_URL` must be set, because links in email use it.
+- `DNS_RESOLVER`: DNS servers used to check custom bio domain TXT records, each with a port (default `1.1.1.1:53,8.8.8.8:53`).
+
+Users add or change their email under **Settings → Email** (confirm your password again) and get a verification link that works once for 24 hours. **Forgot password?** on the sign-in page sends a reset link to verified addresses only; the link works once for 1 hour. A reset signs out every browser and replaces the API token, then asks you to sign in again with the new password (plus your authenticator code when two-factor login is on). Links are random, stored only as SHA-256 hashes, and are not kept in server backups.
+
+**Settings → Legal pages** (admin) edits the operator name, contact email, and the Terms and Privacy text. Leave a text box empty to use the built-in template, which describes how Swoopd works and adds your contact email. Public pages are at `/terms`, `/privacy`, and `/contact`; new accounts must accept the terms at sign-up. New installs ask for a contact email in setup and in the installer. If you upgraded an older install, set a contact email in **Settings → Legal pages** so visitors have a way to reach you.
+
+**Settings → Data and account** lets any user download a `.tar` archive of their account and files, or delete their account after a fresh password check (plus a 2FA code when two-factor login is on). See [Your account data](#your-account-data).
+
 ### Docker end-to-end test
 
 `tests/docker-e2e.sh` checks the production setup on a test host with Docker and the Compose plugin. It builds both images, starts Swoopd behind Caddy, checks rate limits through Caddy, runs backup init and one backup, and restores the backup into a fresh volume. It also needs `curl`, `tar`, and Python 3 (or `python`). The first run takes several minutes because it builds both images.
@@ -161,7 +181,7 @@ bash tests/docker-e2e.sh
 
 Use a clean Docker test host. The test refuses to start if the Swoopd container or volume names, the test Compose project `swoopd-e2e`, or host ports 3000 or 3101 already exist. It uses ports 80 and 443, or 127.0.0.1 ports 18080 and 18443 when those are busy. It runs from a temporary copy with fake test values only and never reads your `.env` or data folder. It uses a local Caddy certificate for `localhost` and a local restic REST server, so no public DNS or cloud bucket is needed. It removes its containers and volumes when it ends. The `tests/` folder is excluded from both production images.
 
-Before an upgrade, run `./scripts/backup.sh`, update the files, then run `docker compose --profile https up -d --build` and rebuild the helper with `docker compose --profile backup build backup`. When you run the VPS installer again on an existing install, it updates the files, restarts the stack, and rebuilds the backup helper, but it does not take a backup first: run `./scripts/backup.sh` before the installer. Before opening sign-up, set storage quotas in Users, add your own terms and privacy pages, and note that Swoopd sends no email (admins reset passwords in Users and can reset two-factor login there). For an invite-only server, turn off open registration in Settings and hand out invite codes from Users. The included `caddy/Caddyfile` serves only `SWOOPD_DOMAIN`; custom bio domains need their own HTTPS site block (see [Bio pages and custom domains](#bio-pages-and-custom-domains)).
+Before an upgrade by hand, run `./scripts/backup.sh` first, update the files, then run `docker compose --profile https up -d --build` and rebuild the helper with `docker compose --profile backup build backup`. When you run the VPS installer again on an existing install, it takes a pre-update backup when backups are configured (and stops before changing files if that backup fails), updates the files, restarts the stack, and rebuilds the backup helper. Before opening sign-up, set storage quotas in Users, edit the legal pages in **Settings → Legal pages**, and turn on SMTP if you want password resets by email. For an invite-only server, turn off open registration in Settings and hand out invite codes from Users. The included `caddy/Caddyfile` serves `SWOOPD_DOMAIN` and gets certificates on demand for verified custom bio domains (see [Bio pages and custom domains](#bio-pages-and-custom-domains)).
 
 ## Security
 
@@ -180,9 +200,19 @@ These actions ask for your password again, plus a fresh authenticator code when 
 
 - Reveal or rotate your API token under **API & uploaders**
 - Download or restore a server backup under **Settings → Backup & restore** or **System**
+- Change or remove your email address under **Settings → Email**
+- Download your account data or delete your account under **Settings → Data and account** (deleting also needs the word `DELETE` in the request body)
 - Reset an account's password or two-factor login under **Users → Edit account**
 
 `POST /api/user/confirm` checks the password and code and returns a signed, one-time token tied to the account that works for 5 minutes. Protected requests send it in the `X-Swoopd-Confirm` header. Without a valid token they answer HTTP 403 with code 2002. A token stops working after one use, after 5 minutes, or when the account's password or two-factor setting changes. Each authenticator code works once. Role and quota edits in Users do not need a confirmation.
+
+### Email and password reset
+
+- Email addresses are optional, normalized to lowercase, and unique across accounts. New accounts must accept the Terms of Service; the acceptance time is stored on the account.
+- Verification links work once for 24 hours. Password reset links work once for 1 hour. Only a SHA-256 hash of each link token is stored; the raw token exists only in the email.
+- Password reset links are sent only to verified email addresses. A reset signs out every browser, replaces the API token, and uses up the link. It does not sign the account in: sign in again with the new password, plus an authenticator code when two-factor login is on. Requesting a reset always answers the same way, so the server does not reveal which email addresses have accounts.
+- Changing or removing your email deletes all pending verification and reset links. Password changes, admin password or two-factor resets, and turning two-factor login on or off also delete pending email links.
+- Email delivery and password reset requests are limited per IP address and run in the background, so a slow mail server does not block requests.
 
 ### Two-factor authentication
 
@@ -221,7 +251,7 @@ Every account has one bio page. Open **Bio page** in the dashboard to edit it:
 - **Profile**: display name, page address (`/bio/{slug}`), typing line, bio, up to six badges, and an avatar
 - **Links**: up to 40 links and social icons, reorderable, each with its own enable switch and click count
 - **Look**: gradient presets, a solid color, or a background image; accent and text colors; solid, outline, or glass buttons; three fonts; embers, aurora, grid, or rain effects; a footer line
-- **Custom domains**: connect up to five domains per account
+- **Custom domains**: connect up to five domains per account, each verified by a DNS TXT record
 
 The editor shows a live preview. Visitors open the page at `https://your-server/bio/{slug}`. Link clicks go through `/b/{slug}/{link_id}`, which counts the click and redirects to the destination.
 
@@ -229,7 +259,10 @@ The editor shows a live preview. Visitors open the page at `https://your-server/
 
 1. Create a DNS record for the domain, for example a `CNAME` record from `links.example.com` to the host name of your Swoopd server (use an `ALIAS` or `A` record for an apex domain).
 2. Add the hostname in the bio editor under **Custom domains**.
-3. Make sure your reverse proxy serves HTTPS for the new domain and sends the original `Host` header to Swoopd. With the included Caddy setup, add a site block for the hostname in `caddy/Caddyfile` and restart Caddy with `docker compose --profile https restart caddy`; the default block serves only `SWOOPD_DOMAIN`.
+3. Swoopd shows a TXT record for the domain. Create a DNS `TXT` record at `_swoopd.<hostname>` with the value `swoopd-verify=<token>`, then select **Verify**. DNS changes can take a few minutes to show up.
+4. After verification, the bio page opens at `https://<hostname>/`. With the included `caddy/Caddyfile`, Caddy gets a certificate on first request and asks Swoopd at `GET /api/bio/domain-check?domain=` before it issues one, so unknown or unverified names are refused. Ports 80 and 443 must be reachable, and `DNS_RESOLVER` must reach a DNS server that sees the public TXT record.
+
+If you use another reverse proxy, it must serve HTTPS for each verified domain and send the original `Host` header to Swoopd.
 
 ```nginx
 server {
@@ -245,7 +278,7 @@ server {
 }
 ```
 
-Swoopd matches the request `Host` header against the connected domains and serves that user's bio page at `/`. The dashboard and API stay reachable on the same host. `GET /api/bio/resolve` returns the bio page for the current host, or 404 when the host is not connected.
+Swoopd matches the request `Host` header against connected, verified domains and serves that user's bio page at `/`. The dashboard and API stay reachable on the same host. `GET /api/bio/resolve` returns the bio page for the current host, or 404 when the host is not connected or not verified. Domains connected before verification was added were marked verified on upgrade; new domains start unverified. An unverified claim does not block other accounts: whoever proves DNS control can claim the domain, so only a verified domain holds a hostname. Restoring an older backup leaves domains unverified with a fresh token until users verify them again.
 
 ## Configuration
 
@@ -256,7 +289,7 @@ All settings are environment variables. `.env.example` lists them for local runs
 | `HOST` | `0.0.0.0` | Address to listen on |
 | `PORT` | `3000` | Port to listen on |
 | `DATA_DIR` | `./data` | Folder for the database, uploads, thumbnails, and secret key |
-| `PUBLIC_URL` | _(empty)_ | Public base URL for share links. Empty uses the request host |
+| `PUBLIC_URL` | _(empty)_ | Public base URL for share links. Empty uses the request host. Required when `SMTP_URL` is set |
 | `TRUSTED_PROXIES` | `127.0.0.0/8, ::1` | Reverse proxy addresses (IP or CIDR, comma-separated) whose forwarded headers are trusted for rate limiting. `docker-compose.yml` defaults to `127.0.0.0/8, ::1, 172.16.0.0/12` for proxies on this host and Caddy |
 | `MAX_UPLOAD_MB` | `100` | Maximum size per file (1–2048) |
 | `FILES_LENGTH` | `8` | Length of generated file names (4–32) |
@@ -265,6 +298,11 @@ All settings are environment variables. `.env.example` lists them for local runs
 | `APP_SECRET` | _(generated)_ | Secret used to sign sessions and unlock cookies. Generated into `DATA_DIR/secret.key` when empty |
 | `FRONTEND_DIR` | `./web/dist` | Built dashboard folder. The Docker image sets `/app/web/dist` |
 | `RUST_LOG` | `swoopd=info,tower_http=info` | Log filter |
+| `SMTP_URL` | _(empty)_ | Optional outgoing mail server: `smtps://host:465` or `smtp://host:587` (STARTTLS required). Empty turns email off. Needs `PUBLIC_URL` and `MAIL_FROM` |
+| `SMTP_USERNAME` | _(empty)_ | SMTP login name. Set together with `SMTP_PASSWORD` |
+| `SMTP_PASSWORD` | _(empty)_ | SMTP password. Set together with `SMTP_USERNAME` |
+| `MAIL_FROM` | _(empty)_ | From address for outgoing email, for example `Swoopd <noreply@example.com>`. Required when `SMTP_URL` is set |
+| `DNS_RESOLVER` | `1.1.1.1:53,8.8.8.8:53` | DNS servers (`IP:port`, comma-separated) used to check custom bio domain TXT records |
 
 ## Local development
 
@@ -301,17 +339,19 @@ src/
   config.rs        environment configuration
   db.rs            SQLite pool and migrations
   auth.rs          sessions, tokens, password hashing, unlock cookies
+  dns.rs           async DNS TXT lookup for custom domain checks
+  mail.rs          SMTP mail through curl for verification and reset links
   events.rs        activity log helper
   ratelimit.rs     per-IP and per-account limits, trusted proxy parsing, and unit tests
   totp.rs          self-contained TOTP (SHA-1, base32) for two-factor login
   tests.rs         handler and HTTP tests for limits, 2FA, sessions, invites, CSRF, and headers
-  routes/          HTTP handlers: auth, files, folders, tags, urls, admin, backup, bio, stats, public, serve, security, invites
+  routes/          HTTP handlers: auth, account, files, folders, tags, urls, admin, backup, bio, legal, stats, public, serve, security, invites
   services/        upload pipeline and background cleanup
   models.rs        shared data types
   error.rs         JSON error responses
 migrations/        SQL schema
 web/               React + Vite dashboard and project website
-  src/pages/       Landing, auth, overview, files, folders, links, tags, bio, API, users, system, settings
+  src/pages/       Landing, auth, legal, password reset, email verification, overview, files, folders, links, tags, bio, API, users, system, settings
   src/pages/bio/   shared bio page view, presets, and icons
   src/components/  reusable UI pieces
   src/styles/      design tokens and page styles
@@ -385,6 +425,14 @@ The older `X-Swoop-*` header names are still read.
 | `PUT` | `/api/user/bio/links` | Replace the bio link list |
 | `POST` | `/api/user/bio/avatar`, `/api/user/bio/background` | Upload a bio image (5 MB max) |
 | `POST/DELETE` | `/api/user/bio/domains`, `/api/user/bio/domains/{id}` | Connect or remove a custom domain |
+| `POST` | `/api/user/bio/domains/{id}/verify` | Check the domain's DNS TXT record and mark it verified |
+| `GET` | `/api/legal` | Public terms, privacy, and contact details |
+| `POST` | `/api/auth/forgot`, `/api/auth/reset` | Request a password reset link, or set a new password from the link |
+| `POST` | `/api/auth/verify-email` | Confirm an email address from the link token |
+| `PUT` | `/api/user/email` | Set or clear your email address; sends a verification link (needs `X-Swoopd-Confirm`) |
+| `POST` | `/api/user/email/resend` | Send a new verification link |
+| `GET` | `/api/user/export` | Download your account archive as `.tar` (needs `X-Swoopd-Confirm`) |
+| `DELETE` | `/api/user` | Delete your account with `{"confirm":"DELETE"}` (needs `X-Swoopd-Confirm`) |
 | `GET/POST` | `/api/users` | Admin: list or create users |
 | `GET/PATCH` | `/api/server/settings` | Admin: read or update instance settings |
 | `GET` | `/api/server/system` | Admin: server status, storage, and record counts |
@@ -398,10 +446,10 @@ The older `X-Swoop-*` header names are still read.
 | `DELETE` | `/api/user/sessions/{id}` | Sign out one session |
 | `POST` | `/api/user/sessions/revoke-others` | Sign out every other session |
 | `GET/POST/DELETE` | `/api/invites`, `/api/invites/{id}` | Admin: list or create invite codes, or revoke one |
-| `POST` | `/api/setup` | First-run admin account creation (accepts `registration_enabled`) |
+| `POST` | `/api/setup` | First-run admin account creation (accepts `registration_enabled` and optional `contact_email`) |
 | `GET` | `/api/healthcheck` | Health check used by the container |
 
-Public routes: `GET /u/{name}` (view, `?download=1` to download), `GET /raw/{name}` (attachment), `GET /go/{code}` (redirect), `GET /b/{slug}/{link_id}` (bio link redirect with click count), `GET /bio/{slug}` (bio page data), `GET /api/bio/resolve` (bio page for the current host), `GET /api/bio/asset/{name}` (bio images), plus `/unlock` pages for password-protected resources.
+Public routes: `GET /u/{name}` (view, `?download=1` to download), `GET /raw/{name}` (attachment), `GET /go/{code}` (redirect), `GET /b/{slug}/{link_id}` (bio link redirect with click count), `GET /bio/{slug}` (bio page data), `GET /api/bio/resolve` (bio page for the current host), `GET /api/bio/domain-check?domain=` (on-demand TLS check for Caddy: 200 for verified domains, 404 otherwise), `GET /api/bio/asset/{name}` (bio images), plus `/unlock` pages for password-protected resources.
 
 ## Rate limits
 
@@ -419,6 +467,9 @@ Requests are limited per client IP address and, for sign-in, identity confirmati
 | `POST /api/user/confirm` | 5 attempts per minute per IP, and 20 attempts per 15 minutes per account name |
 | `POST /api/user/2fa/setup` and `POST /api/user/2fa/disable` | 5 attempts per minute |
 | `POST /u/{name}/unlock` and `POST /go/{code}/unlock` | 10 attempts per minute, shared counter |
+| `POST /api/auth/forgot`, `PUT /api/user/email`, `POST /api/user/email/resend` | 3 requests per 15 minutes per IP |
+| `POST /api/auth/reset`, `POST /api/auth/verify-email` | 10 requests per 15 minutes per IP |
+| `POST /api/user/bio/domains/{id}/verify` | 10 requests per 15 minutes per IP |
 
 Over the limit, the server returns HTTP `429` with a `Retry-After` header that gives the wait in seconds. A correct password on login, unlock, password change, or identity confirmation clears that address's count. For accounts with two-factor login, the login and confirmation counters stay until the second step also passes; a full identity confirmation also clears the account-name count. Setup and registration count every request, and registration requests are only counted while sign-up is reachable. Profile updates that only change the username do not use the password-change limit. Counters live in memory and reset when the server restarts.
 
@@ -439,6 +490,14 @@ Everything lives under `DATA_DIR` (`/data` in Docker):
 
 Back up the `/data` volume and you have the database, files, thumbnails, and secret. Never copy the live `swoopd.db` file while Swoopd is running: it can be half-written. Use SQLite `VACUUM INTO` (as `./scripts/backup.sh` does) or the dashboard export. For automatic off-site backups with restic, see [Production hosting](#production-hosting).
 
+### Your account data
+
+Any account can open **Settings → Data and account**:
+
+- **Download your data** builds a `.tar` archive with `account.json` (profile, folders, file records, tags, short links, bio page, and custom domains), stored files under `files/`, and bio images under `bio/`. The account's data must total 2 GB or less. It asks for your password again, plus an authenticator code when two-factor login is on.
+- **Delete account** asks for your password again, plus a code when two-factor login is on, and needs the word `DELETE` in the request body. It removes your files, folders, tags, short links, bio page, custom domains, email, sessions, and verification and reset links. Activity log entries stay but are no longer linked to your account. The last admin account cannot be deleted; add another admin first. Backups made earlier still contain your data until they expire.
+- Admins can delete another user in **Users**; this does the same cleanup and also refuses to remove the last admin.
+
 ### Export and import from the dashboard
 
 Administrators can download and restore a backup without touching the disk. Open **Settings → Backup & restore**, or **System → Backup & restore**:
@@ -446,6 +505,7 @@ Administrators can download and restore a backup without touching the disk. Open
 - **Export** builds a `.tar` archive with `manifest.json`, a consistent `swoopd.db` snapshot (`VACUUM INTO`), `secret.key`, and every file under `uploads/` and `thumbs/`. The data folder must be 2 GB or smaller to export; the server deletes the temporary archive as soon as the download ends. Export asks for your password again, plus an authenticator code when two-factor login is on.
 - **Import** takes a Swoopd backup `.tar` up to 2 GB. Backups made before the rename (`swoop.db` inside) also import. The server checks every path and verifies the SQLite file, then swaps the upload folders and replaces all accounts, two-factor settings, invite codes, files, folders, tags, short links, bio pages, domains, events, and settings in one transaction. If a step fails, the old folders go back. Sessions are never restored: every user (including you) signs in again. Import asks for the same confirmation before it reads the upload.
 - A restore keeps the server's environment configuration and its own `secret.key`. If you restore onto a new server with `PUBLIC_URL` set, links use the new address.
+- Backups include accounts, email addresses, legal page settings, and bio domains. Pending verification and reset links are not included, so users sign in again and request new links after a restore. Bio domains from backups made before verification was added come back unverified with a fresh token; domains from current backups keep their verified state.
 
 ## License
 

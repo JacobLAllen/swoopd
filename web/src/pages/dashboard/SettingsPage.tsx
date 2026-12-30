@@ -1,19 +1,38 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Eye, EyeOff, KeyRound, Laptop, LogOut, RefreshCw, Save, ShieldCheck } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import {
+  Download,
+  Eye,
+  EyeOff,
+  FileText,
+  KeyRound,
+  Laptop,
+  LogOut,
+  Mail,
+  RefreshCw,
+  Save,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
 import { PageHead } from './PageHead';
 import { BackupPanel } from './BackupPanel';
+import { ConfirmIdentityDialog } from '../../components/ConfirmIdentityDialog';
 import { CopyButton } from '../../components/CopyButton';
 import { ErrorBanner, LoadingBlock, Spinner } from '../../components/Bits';
 import { ThemeSwitch } from '../../components/ThemeSwitch';
 import {
   ApiError,
+  deleteAccount,
   disableTwoFactor,
   enableTwoFactor,
+  exportAccount,
   getServerSettings,
   listSessions,
+  resendVerification,
   revokeOtherSessions,
   revokeSession,
   setupTwoFactor,
+  updateEmail,
   updateMe,
   updateServerSettings,
   type ServerSettings,
@@ -23,7 +42,7 @@ import {
 import { useAuth, useTitle } from '../../lib/auth';
 import { useToast } from '../../lib/toast';
 import { formatBytes, formatDate, formatDateTime, formatNumber } from '../../lib/format';
-import { validatePassword, validateUsername } from '../../lib/validate';
+import { validateEmail, validatePassword, validateUsername } from '../../lib/validate';
 
 const MB = 1024 * 1024;
 
@@ -785,6 +804,471 @@ function InstancePanel() {
   );
 }
 
+function EmailPanel() {
+  const { user, setup, applyUser } = useAuth();
+  const { notify } = useToast();
+  const emailEnabled = setup?.emailEnabled ?? false;
+  const [email, setEmail] = useState(user?.email ?? '');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+
+  useEffect(() => {
+    setEmail(user?.email ?? '');
+  }, [user?.email]);
+
+  if (!user) return null;
+  const trimmed = email.trim();
+  const unchanged = trimmed.toLowerCase() === (user.email ?? '').toLowerCase();
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (busy || unchanged) return;
+    const problem = validateEmail(trimmed);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    setError(null);
+    setConfirmOpen(true);
+  };
+
+  const saveEmail = async (confirmToken: string, value: string) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await updateEmail(value, confirmToken);
+      applyUser(updated);
+      setEmail(updated.email ?? '');
+      if (!updated.email) {
+        notify('Email address removed.', 'ok');
+      } else if (updated.emailVerified) {
+        notify('Email saved.', 'ok');
+      } else if (emailEnabled) {
+        notify('Email saved. Check your inbox for the verification link.', 'ok');
+      } else {
+        notify('Email saved. Email delivery is off on this server.', 'ok');
+      }
+    } catch (caught) {
+      setError(caught instanceof ApiError ? caught.message : 'Could not save your email. Try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resend = async () => {
+    if (resending) return;
+    setResending(true);
+    setError(null);
+    try {
+      await resendVerification();
+      notify('Verification email sent.', 'ok');
+    } catch (caught) {
+      setError(caught instanceof ApiError ? caught.message : 'Could not send the email. Try again.');
+    } finally {
+      setResending(false);
+    }
+  };
+
+  return (
+    <section className="panel settings-panel" aria-labelledby="email-title">
+      <header className="panel-head">
+        <div>
+          <h2 id="email-title">
+            <Mail size={17} aria-hidden="true" /> Email
+          </h2>
+          <p className="panel-sub">
+            Used for password resets and account verification. It is never shown on your public bio page.
+          </p>
+        </div>
+      </header>
+      <div className="email-status">
+        <span className="hint">Current</span>
+        {user.email ? <strong className="mono">{user.email}</strong> : <span className="hint">No email added</span>}
+        {user.email &&
+          (user.emailVerified ? (
+            <span className="badge badge-ok">Verified</span>
+          ) : (
+            <span className="badge badge-warn">Not verified</span>
+          ))}
+      </div>
+      {!emailEnabled && (
+        <p className="hint">
+          Email delivery is not turned on for this server. Ask the admin to set SMTP_URL before relying on password
+          reset emails.
+        </p>
+      )}
+      <form className="form settings-form" onSubmit={submit} noValidate>
+        <div className="field">
+          <label htmlFor="settings-email">Email address</label>
+          <input
+            id="settings-email"
+            className="input"
+            type="email"
+            autoComplete="email"
+            autoCapitalize="none"
+            spellCheck={false}
+            placeholder="you@example.com"
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+          />
+          <p className="hint">
+            Leave it empty and save to remove your email. You can still sign in with your username. Saving asks for
+            your password again.
+          </p>
+        </div>
+        {error && (
+          <p className="form-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="settings-actions">
+          <button type="submit" className="btn btn-primary" disabled={busy || unchanged}>
+            {busy ? <Spinner size={16} /> : <Save size={16} aria-hidden="true" />}
+            {busy ? 'Saving…' : trimmed ? 'Save email' : 'Remove email'}
+          </button>
+          {user.email && !user.emailVerified && emailEnabled && (
+            <button type="button" className="btn btn-ghost" onClick={() => void resend()} disabled={resending}>
+              {resending ? <Spinner size={16} /> : <Mail size={16} aria-hidden="true" />}
+              {resending ? 'Sending…' : 'Resend verification email'}
+            </button>
+          )}
+        </div>
+      </form>
+      <ConfirmIdentityDialog
+        open={confirmOpen}
+        title={trimmed ? 'Change your email?' : 'Remove your email?'}
+        description={
+          trimmed
+            ? `Confirm your identity to set your account email to ${trimmed}. A verification link will be sent to that address.`
+            : 'Confirm your identity to remove the email address from your account.'
+        }
+        confirmLabel={trimmed ? 'Confirm and save' : 'Confirm and remove'}
+        twoFactorEnabled={user.twoFactorEnabled}
+        onToken={(token) => {
+          setConfirmOpen(false);
+          void saveEmail(token, trimmed);
+        }}
+        onClose={() => setConfirmOpen(false)}
+      />
+    </section>
+  );
+}
+
+function AccountPanel() {
+  const { user, signOut } = useAuth();
+  const { notify } = useToast();
+  const navigate = useNavigate();
+  const [dialog, setDialog] = useState<'export' | 'delete' | null>(null);
+  const [busy, setBusy] = useState<'export' | 'delete' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  if (!user) return null;
+
+  const runExport = async (token: string) => {
+    setBusy('export');
+    setError(null);
+    try {
+      const { blob, filename } = await exportAccount(token);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+      notify('Account export downloaded.', 'ok');
+    } catch (caught) {
+      setError(caught instanceof ApiError ? caught.message : 'Could not export your account data. Try again.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const runDelete = async (token: string) => {
+    setBusy('delete');
+    setError(null);
+    try {
+      await deleteAccount(token);
+      await signOut();
+      navigate('/', { replace: true });
+    } catch (caught) {
+      setError(caught instanceof ApiError ? caught.message : 'Could not delete your account. Try again.');
+      setBusy(null);
+    }
+  };
+
+  return (
+    <section className="panel settings-panel" aria-labelledby="account-title">
+      <header className="panel-head">
+        <div>
+          <h2 id="account-title">Data and account</h2>
+          <p className="panel-sub">
+            Download a copy of your data or close your account. Both actions ask for your password again.
+          </p>
+        </div>
+      </header>
+      {error && (
+        <p className="form-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="account-actions">
+        <div className="account-action">
+          <div>
+            <h3>Download your data</h3>
+            <p className="hint">
+              Get a .tar archive with your profile, file list, links, bio page, domains, and uploaded files.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => setDialog('export')}
+            disabled={busy !== null}
+          >
+            {busy === 'export' ? <Spinner size={16} /> : <Download size={16} aria-hidden="true" />}
+            {busy === 'export' ? 'Preparing…' : 'Download data'}
+          </button>
+        </div>
+        <div className="account-action account-action-danger">
+          <div>
+            <h3>Delete account</h3>
+            <p className="hint">
+              Removes your files, folders, links, bio page, custom domains, and email. This cannot be undone.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn btn-danger"
+            onClick={() => setDialog('delete')}
+            disabled={busy !== null}
+          >
+            {busy === 'delete' ? <Spinner size={16} /> : <Trash2 size={16} aria-hidden="true" />}
+            {busy === 'delete' ? 'Deleting…' : 'Delete account'}
+          </button>
+        </div>
+      </div>
+      <ConfirmIdentityDialog
+        open={dialog === 'export'}
+        title="Download your data"
+        description="Confirm your identity to download an archive of your account and uploaded files."
+        confirmLabel="Confirm and download"
+        twoFactorEnabled={user.twoFactorEnabled}
+        onToken={(token) => {
+          setDialog(null);
+          void runExport(token);
+        }}
+        onClose={() => setDialog(null)}
+      />
+      <ConfirmIdentityDialog
+        open={dialog === 'delete'}
+        title="Delete your account?"
+        description="This permanently removes your files, folders, links, bio page, custom domains, sessions, and email address. This cannot be undone. If you are the last admin, add another admin first."
+        confirmLabel="Confirm deletion"
+        tone="danger"
+        twoFactorEnabled={user.twoFactorEnabled}
+        onToken={(token) => {
+          setDialog(null);
+          void runDelete(token);
+        }}
+        onClose={() => setDialog(null)}
+      />
+    </section>
+  );
+}
+
+function LegalPanel() {
+  const { notify } = useToast();
+  const [settings, setSettings] = useState<ServerSettings | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [operatorName, setOperatorName] = useState('');
+  const [contactEmail, setContactEmail] = useState('');
+  const [termsText, setTermsText] = useState('');
+  const [privacyText, setPrivacyText] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [reload, setReload] = useState(0);
+
+  useEffect(() => {
+    let alive = true;
+    setSettings(null);
+    setError(null);
+    getServerSettings()
+      .then((result) => {
+        if (!alive) return;
+        setSettings(result);
+        setOperatorName(result.operatorName);
+        setContactEmail(result.contactEmail ?? '');
+        setTermsText(result.termsText);
+        setPrivacyText(result.privacyText);
+      })
+      .catch((caught) => {
+        if (!alive) return;
+        setError(caught instanceof ApiError ? caught.message : 'Could not load the legal pages settings.');
+      });
+    return () => {
+      alive = false;
+    };
+  }, [reload]);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy || !settings) return;
+    const emailProblem = validateEmail(contactEmail);
+    if (emailProblem) {
+      setFormError(emailProblem);
+      return;
+    }
+    if (operatorName.trim().length > 80) {
+      setFormError('Operator name must be 80 characters or fewer.');
+      return;
+    }
+    if (termsText.length > 20000 || privacyText.length > 20000) {
+      setFormError('Each legal text must be 20,000 characters or fewer.');
+      return;
+    }
+    setBusy(true);
+    setFormError(null);
+    try {
+      const result = await updateServerSettings({
+        operatorName: operatorName.trim(),
+        contactEmail: contactEmail.trim(),
+        termsText,
+        privacyText,
+      });
+      setSettings(result);
+      setOperatorName(result.operatorName);
+      setContactEmail(result.contactEmail ?? '');
+      setTermsText(result.termsText);
+      setPrivacyText(result.privacyText);
+      notify('Legal pages saved.', 'ok');
+    } catch (caught) {
+      setFormError(caught instanceof ApiError ? caught.message : 'Could not save the legal pages. Try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="panel settings-panel" aria-labelledby="legal-title">
+      <header className="panel-head">
+        <div>
+          <h2 id="legal-title">
+            <FileText size={17} aria-hidden="true" /> Legal pages
+          </h2>
+          <p className="panel-sub">
+            Shown at /terms, /privacy, and /contact. Leave a text box empty to use the built-in template that describes
+            how Swoopd works.
+          </p>
+        </div>
+      </header>
+      {error ? (
+        <ErrorBanner message={error} onRetry={() => setReload((value) => value + 1)} />
+      ) : !settings ? (
+        <LoadingBlock label="Loading legal pages…" />
+      ) : (
+        <form className="form settings-form" onSubmit={submit} noValidate>
+          {!settings.contactEmail && (
+            <p className="hint legal-warning">
+              No contact email is set. Visitors and abuse reports have no way to reach you. Add one below.
+            </p>
+          )}
+          <div className="form-row">
+            <div className="field">
+              <label htmlFor="legal-operator">Operator name</label>
+              <input
+                id="legal-operator"
+                className="input"
+                maxLength={80}
+                placeholder={settings.instanceName}
+                value={operatorName}
+                onChange={(event) => setOperatorName(event.target.value)}
+              />
+              <p className="hint">The person or business that runs this server. Defaults to the instance name.</p>
+            </div>
+            <div className="field">
+              <label htmlFor="legal-contact">Contact email</label>
+              <input
+                id="legal-contact"
+                className="input"
+                type="email"
+                autoComplete="email"
+                placeholder="help@example.com"
+                value={contactEmail}
+                onChange={(event) => setContactEmail(event.target.value)}
+              />
+              <p className="hint">Shown on the Terms, Privacy, and contact pages for support and privacy requests.</p>
+            </div>
+          </div>
+          <div className="field">
+            <label htmlFor="legal-terms">Terms of Service</label>
+            <textarea
+              id="legal-terms"
+              className="input textarea"
+              rows={9}
+              maxLength={20000}
+              placeholder="Leave empty to use the built-in template."
+              value={termsText}
+              onChange={(event) => setTermsText(event.target.value)}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="legal-privacy">Privacy Policy</label>
+            <textarea
+              id="legal-privacy"
+              className="input textarea"
+              rows={9}
+              maxLength={20000}
+              placeholder="Leave empty to use the built-in template."
+              value={privacyText}
+              onChange={(event) => setPrivacyText(event.target.value)}
+            />
+            <p className="hint">
+              Use a blank line between paragraphs. Lines that start with “- ” become a bullet list. The contact email is
+              added to the built-in templates automatically.
+            </p>
+          </div>
+          {formError && (
+            <p className="form-error" role="alert">
+              {formError}
+            </p>
+          )}
+          <div className="settings-actions">
+            <button type="submit" className="btn btn-primary" disabled={busy}>
+              {busy ? <Spinner size={16} /> : <Save size={16} aria-hidden="true" />}
+              {busy ? 'Saving…' : 'Save legal pages'}
+            </button>
+            <span className="hint">
+              Public pages:{' '}
+              <Link to="/terms" target="_blank" rel="noreferrer">
+                Terms
+              </Link>{' '}
+              ·{' '}
+              <Link to="/privacy" target="_blank" rel="noreferrer">
+                Privacy
+              </Link>{' '}
+              ·{' '}
+              <Link to="/contact" target="_blank" rel="noreferrer">
+                Contact
+              </Link>
+            </span>
+          </div>
+          <p className="hint">
+            {settings.emailEnabled ? 'Email delivery is on.' : 'Email delivery is off (SMTP_URL is not set).'}{' '}
+            {settings.legalUpdatedAt
+              ? `Last saved ${formatDateTime(settings.legalUpdatedAt)}.`
+              : 'Built-in templates are in use.'}
+          </p>
+        </form>
+      )}
+    </section>
+  );
+}
+
 export function SettingsPage() {
   useTitle('Settings');
   const { user } = useAuth();
@@ -792,10 +1276,11 @@ export function SettingsPage() {
   const refreshSessions = () => setSessionsKey((value) => value + 1);
   return (
     <>
-      <PageHead title="Settings" sub="Your profile, password, two-factor login, active sessions, theme, backups, and the instance itself." />
+      <PageHead title="Settings" sub="Your profile, email, password, two-factor login, active sessions, account data, theme, backups, and the instance itself." />
       <div className="settings-grid">
         <div className="settings-col">
           <ProfilePanel />
+          <EmailPanel />
           <PasswordPanel onSecurityChange={refreshSessions} />
           <TwoFactorPanel onSecurityChange={refreshSessions} />
         </div>
@@ -810,7 +1295,9 @@ export function SettingsPage() {
             </header>
             <ThemeSwitch />
           </section>
+          <AccountPanel />
           {user?.role === 'admin' && <InstancePanel />}
+          {user?.role === 'admin' && <LegalPanel />}
           {user?.role === 'admin' && <BackupPanel />}
         </div>
       </div>

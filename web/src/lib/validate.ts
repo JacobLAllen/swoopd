@@ -9,6 +9,17 @@ export function validateUsername(value: string): string | null {
   return null;
 }
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export function validateEmail(value: string, required = false): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return required ? 'Enter your email address.' : null;
+  if (trimmed.length > 254 || !EMAIL_RE.test(trimmed)) {
+    return 'Enter a valid email address, like you@example.com.';
+  }
+  return null;
+}
+
 export function validatePassword(value: string): string | null {
   if (!value) return 'Enter a password.';
   if (value.length < 10) return 'Use at least 10 characters.';
